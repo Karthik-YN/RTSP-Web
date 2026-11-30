@@ -366,7 +366,7 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
                   <span className="text-sm text-muted"><b className={liveN ? "text-emerald-700 dark:text-emerald-400" : "text-fg"}>{liveN}</b> live of {sec.items.length}</span>
                   {probN > 0 && <span className="rounded-full bg-red-500 px-2 text-xs font-semibold text-white">{probN} need attention</span>}
                   {sec.link && <Link to={sec.link} className="text-xs text-brand hover:underline">Open analytics</Link>}
-                  {user?.can_write && <div className="ml-auto"><StreamSetControls streams={sec.items} label={`the streams of ${sec.title}`} /></div>}
+                  {user?.can_write && <div className="ml-auto"><StreamSetControls streams={sec.items} allLabels showRestart label={`the streams of ${sec.title}`} /></div>}
                 </div>
                 {open && body}
               </section>

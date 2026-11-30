@@ -129,7 +129,7 @@ describe("Overview (main page)", () => {
     const u = userEvent.setup();
     wrap(<OverviewPage />);
     const tile = await screen.findByRole("article", { name: "Analytics videoANPR" });
-    await u.click(within(tile).getByRole("button", { name: /Start 1/ }));
+    await u.click(within(tile).getByRole("button", { name: "Start all" }));
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith("/api/streams/bulk",
       expect.objectContaining({ method: "POST", body: JSON.stringify({ stream_ids: [32], action: "start" }) })));
   });
