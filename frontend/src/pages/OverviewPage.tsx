@@ -287,7 +287,7 @@ export function AnalyticsTile({ a, streams, videos }: { a: AnalyticsItem; stream
       )}
       <div className="mt-auto flex flex-wrap items-center gap-1.5">
         <Link to={`/analytics/${a.id}`} className="btn-primary btn-xs">Open</Link>
-        <StreamSetControls streams={streams} label={`the streams of ${a.name}`} />
+        <StreamSetControls streams={streams} allLabels label={`the streams of ${a.name}`} />
         <span className="ml-auto"><StreamsMenu streams={streams} name={a.name} code={a.code} analyticsId={a.id} /></span>
       </div>
     </article>
