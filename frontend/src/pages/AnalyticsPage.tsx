@@ -12,6 +12,7 @@ import {
 import { isVideoFile, useUploads } from "../components/UploadQueue";
 import { codeTone } from "../components/Naming";
 import { queueText, StreamsTable } from "../components/StreamsTable";
+import { StreamSetControls } from "../components/BulkControls";
 import { GoButton, leadInBody, LeadInFields, leadText, type LeadInValue } from "../components/LeadIn";
 import { videoProblems } from "../lib/libraryFilters";
 import { blockedShape, ClockField, FastStartNotice, OutputSizeField, outputPlan, SHAPE_TEXT } from "../components/CreateStreamDialog";
@@ -394,9 +395,22 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
 
         {/* streams */}
         {slot.streams.length > 0 && (
-          <ul className="divide-y divide-line rounded-lg border border-line">
-            {slot.streams.map((s) => <StreamRow key={s.id} s={s} canWrite={canWrite} onChanged={onChanged} />)}
-          </ul>
+          <>
+            {canWrite && (
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wide text-subtle">
+                  {slot.streams.length} stream{slot.streams.length === 1 ? "" : "s"}
+                </span>
+                <span className="ml-auto">
+                  <StreamSetControls streams={slot.streams} allLabels
+                    label={`the streams of '${slot.title}'`} />
+                </span>
+              </div>
+            )}
+            <ul className="divide-y divide-line rounded-lg border border-line">
+              {slot.streams.map((s) => <StreamRow key={s.id} s={s} canWrite={canWrite} onChanged={onChanged} />)}
+            </ul>
+          </>
         )}
 
         {canWrite && v && (blockedShape(v, config.output) ? (

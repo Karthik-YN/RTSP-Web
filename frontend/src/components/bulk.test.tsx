@@ -51,7 +51,7 @@ describe("Streams bulk controls", () => {
     const u = userEvent.setup();
     show();
     const bar = screen.getByLabelText("Bulk actions");
-    await u.click(within(bar).getByRole("button", { name: /Stop 2/ }));
+    await u.click(within(bar).getByRole("button", { name: "Stop all" }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("2 readers are watching right now");
     expect(calls.filter((c) => c.path === "/api/streams/bulk")).toHaveLength(0);
@@ -62,7 +62,7 @@ describe("Streams bulk controls", () => {
   it("starts the stopped ones at once, without asking", async () => {
     const u = userEvent.setup();
     show();
-    await u.click(within(screen.getByLabelText("Bulk actions")).getByRole("button", { name: /Start 1/ }));
+    await u.click(within(screen.getByLabelText("Bulk actions")).getByRole("button", { name: "Start all" }));
     await waitFor(() => expect(calls).toContainEqual({ path: "/api/streams/bulk", body: { stream_ids: [3], action: "start" } }));
   });
 
@@ -107,7 +107,7 @@ describe("Streams page layout", () => {
     expect(within(alpr).getByText("live of 2", { exact: false })).toBeInTheDocument();
     expect(within(alpr).getAllByRole("article")).toHaveLength(2);
     // section start/stop acts on that section only
-    await u.click(within(alpr).getByRole("button", { name: /Start 1/ }));
+    await u.click(within(alpr).getByRole("button", { name: "Start all" }));
     await waitFor(() => expect(calls).toContainEqual({ path: "/api/streams/bulk", body: { stream_ids: [12], action: "start" } }));
     await u.click(within(alpr).getByRole("button", { name: "VehicleALPR" }));
     expect(within(alpr).queryAllByRole("article")).toHaveLength(0);
@@ -133,6 +133,29 @@ describe("Streams page layout", () => {
     expect(screen.getByRole("menuitem", { name: /Delete/ })).toBeInTheDocument();
     await u.click(screen.getByRole("menuitem", { name: /Delete/ }));
     expect(await screen.findByRole("dialog")).toHaveTextContent("Delete alpr-1?");
+  });
+
+  it("keeps Start all / Stop all on a section, disabled with the reason when there is nothing to do", async () => {
+    showPage([looseOne, { ...mk(11, "alpr-1", "RUNNING"), slot_id: 9 } as Stream, { ...mk(12, "alpr-2", "RUNNING"), slot_id: 9 } as Stream]);
+    const alpr = await screen.findByRole("region", { name: "Streams of VehicleALPR" });
+    // every stream of the section is live: "Stop all" works, "Start all" stays put but is disabled
+    const start = within(alpr).getByRole("button", { name: "Start all" });
+    expect(start).toBeDisabled();
+    expect(start).toHaveAttribute("title", "Nothing to start: all 2 stream(s) are already live");
+    expect(within(alpr).getByRole("button", { name: "Stop all" })).toBeEnabled();
+    expect(within(alpr).getByRole("button", { name: "Restart all" })).toBeEnabled();
+  });
+
+  it("confirms before Stop all cuts off readers, then stops only that section", async () => {
+    const u = userEvent.setup();
+    showPage([looseOne, ...inAlpr]);
+    const alpr = await screen.findByRole("region", { name: "Streams of VehicleALPR" });
+    await u.click(within(alpr).getByRole("button", { name: "Stop all" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("2 readers are watching right now");
+    await u.click(within(dialog).getByRole("button", { name: "Stop 1" }));
+    // only the live stream of VehicleALPR (11), never the loose one (13)
+    await waitFor(() => expect(calls).toContainEqual({ path: "/api/streams/bulk", body: { stream_ids: [11], action: "stop" } }));
   });
 
   it("sorts names naturally (cam-2 before cam-10)", async () => {

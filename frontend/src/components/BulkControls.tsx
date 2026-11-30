@@ -74,9 +74,14 @@ export function useBulkRun(onDone?: () => void) {
  * The fast buttons for a set of streams: "▶ Start 5" (the stopped ones) and "■ Stop 12" (the live ones).
  * A button with nothing to act on is not shown (no greyed-out "Start 0").
  * Used for "all shown" on the Streams page and for all streams of one video in the library.
+ *
+ * `allLabels` switches to the wording the Groups row uses: "Start all" / "Stop all", both always
+ * present and disabled (with the reason in the tooltip) when there is nothing to act on, so the
+ * buttons of a tile do not move around as its streams come up. Everything else is the same:
+ * the same confirm step before readers are cut off, the same capacity warning.
  */
-export function StreamSetControls({ streams, label, size = "xs", showRestart = false, extra }: {
-  streams: Stream[]; label: string; size?: "xs" | "sm"; showRestart?: boolean; extra?: ReactNode;
+export function StreamSetControls({ streams, label, size = "xs", showRestart = false, allLabels = false, extra }: {
+  streams: Stream[]; label: string; size?: "xs" | "sm"; showRestart?: boolean; allLabels?: boolean; extra?: ReactNode;
 }) {
   const { user } = useRig();
   const { run, working, dialog, freeSlots } = useBulkRun();
@@ -86,21 +91,33 @@ export function StreamSetControls({ streams, label, size = "xs", showRestart = f
   const btn = size === "xs" ? "btn-secondary btn-xs" : "btn-secondary";
   const ic = "h-3.5 w-3.5";
   const tooMany = freeSlots !== null && stopped.length > freeSlots;
+  const n = streams.length;
+  // In `allLabels` mode a button with nothing to do stays, disabled, and says why.
+  const startTitle = stopped.length === 0
+    ? `Nothing to start: all ${n} stream(s) are already live`
+    : tooMany ? `Only ${freeSlots} start slot(s) free (capacity); the rest will be refused`
+    : `Start the ${stopped.length} stopped stream(s)`;
+  const stopTitle = live.length === 0
+    ? `Nothing to stop: none of the ${n} stream(s) are live`
+    : `Stop the ${live.length} live stream(s)`;
+  const restartTitle = live.length === 0
+    ? `Nothing to restart: none of the ${n} stream(s) are live`
+    : `Restart the ${live.length} live stream(s)`;
   return (
     <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-      {stopped.length > 0 && <button className={btn} disabled={!!working}
-        title={tooMany ? `Only ${freeSlots} start slot(s) free (capacity); the rest will be refused` : `Start the ${stopped.length} stopped stream(s)`}
+      {(allLabels || stopped.length > 0) && <button className={btn} disabled={!!working || stopped.length === 0}
+        title={startTitle}
         onClick={() => run("start", stopped, `Start ${label}`)}>
-        {working === "start" ? <Spinner /> : <PlayIcon className={`${ic} text-emerald-700`} />} Start {stopped.length}
+        {working === "start" ? <Spinner /> : <PlayIcon className={`${ic} text-emerald-700`} />} {allLabels ? "Start all" : `Start ${stopped.length}`}
       </button>}
-      {live.length > 0 && <button className={btn} disabled={!!working} title={`Stop the ${live.length} live stream(s)`}
+      {(allLabels || live.length > 0) && <button className={btn} disabled={!!working || live.length === 0} title={stopTitle}
         onClick={() => run("stop", live, `Stop ${label}`)}>
-        {working === "stop" ? <Spinner /> : <StopIcon className={`${ic} text-red-600`} />} Stop {live.length}
+        {working === "stop" ? <Spinner /> : <StopIcon className={`${ic} text-red-600`} />} {allLabels ? "Stop all" : `Stop ${live.length}`}
       </button>}
-      {showRestart && live.length > 0 && (
-        <button className={btn} disabled={!!working} title={`Restart the ${live.length} live stream(s)`}
+      {showRestart && (allLabels || live.length > 0) && (
+        <button className={btn} disabled={!!working || live.length === 0} title={restartTitle}
           onClick={() => run("restart", live, `Restart ${label}`)}>
-          {working === "restart" ? <Spinner /> : <RestartIcon className={ic} />} Restart
+          {working === "restart" ? <Spinner /> : <RestartIcon className={ic} />} {allLabels ? "Restart all" : "Restart"}
         </button>
       )}
       {extra}
