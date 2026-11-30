@@ -309,7 +309,7 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
           <span className="text-xs font-semibold uppercase tracking-wide text-subtle" title="Act on every stream the filters above are showing">
             {shown.length === streams.length ? "All streams" : `All ${shown.length} shown`}
           </span>
-          <StreamSetControls streams={shown} showRestart
+          <StreamSetControls streams={shown} showRestart allLabels
             label={shown.length === streams.length ? "all streams" : `the ${shown.length} streams shown (${[q && `search "${q}"`, filter !== "all" && filter, group?.name, analyticsFilter !== null && usedAnalytics.find((a) => a.id === analyticsFilter)?.name].filter(Boolean).join(", ")})`} />
         </div>
       )}

@@ -51,7 +51,7 @@ describe("Streams bulk controls", () => {
     const u = userEvent.setup();
     show();
     const bar = screen.getByLabelText("Bulk actions");
-    await u.click(within(bar).getByRole("button", { name: /Stop 2/ }));
+    await u.click(within(bar).getByRole("button", { name: "Stop all" }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("2 readers are watching right now");
     expect(calls.filter((c) => c.path === "/api/streams/bulk")).toHaveLength(0);
@@ -62,7 +62,7 @@ describe("Streams bulk controls", () => {
   it("starts the stopped ones at once, without asking", async () => {
     const u = userEvent.setup();
     show();
-    await u.click(within(screen.getByLabelText("Bulk actions")).getByRole("button", { name: /Start 1/ }));
+    await u.click(within(screen.getByLabelText("Bulk actions")).getByRole("button", { name: "Start all" }));
     await waitFor(() => expect(calls).toContainEqual({ path: "/api/streams/bulk", body: { stream_ids: [3], action: "start" } }));
   });
 

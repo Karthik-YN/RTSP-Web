@@ -690,7 +690,7 @@ function VideoStreamsBar({ videoId }: { videoId: number }) {
       <span className="flex-1 text-xs text-muted" title={mine.map((s) => s.name).join(", ")}>
         <b className={live ? "text-emerald-700 dark:text-emerald-400" : "text-fg"}>{live}</b>/{mine.length} live
       </span>
-      <StreamSetControls streams={mine} label={`the streams of this video (${mine.map((s) => s.name).join(", ")})`} />
+      <StreamSetControls streams={mine} allLabels label={`the streams of this video (${mine.map((s) => s.name).join(", ")})`} />
     </div>
   );
 }
