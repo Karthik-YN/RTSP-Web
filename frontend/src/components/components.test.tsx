@@ -147,11 +147,11 @@ describe("CreateStreamDialog", () => {
     await waitFor(() => expect(body.force_transcode).toBe(true));
   });
 
-  it("lays the form out as Video, Stream name, What plays, Output, with a summary and the button's reason", async () => {
+  it("lays the form out as Video, Streams (how many + name), What plays, Output, with a summary and the button's reason", async () => {
     mockFetch((url) => (url.includes("/validate") ? okValidation : {}));
     const user = userEvent.setup();
     render(<ToastProvider><CreateStreamDialog videos={[video, { ...video, id: 2, rel_path: "gate.mp4", filename: "gate.mp4" }]} streams={[]} config={config} onClose={() => {}} onCreated={() => {}} /></ToastProvider>);
-    for (const h of ["Video", "Stream name", "What plays", "Output", "Summary"]) expect(screen.getByRole("heading", { name: h })).toBeInTheDocument();
+    for (const h of ["Video", "Streams", "What plays", "Output", "Summary"]) expect(screen.getByRole("heading", { name: h })).toBeInTheDocument();
     expect(screen.getByText("Advanced")).toBeInTheDocument();
     // the footer says why Create is off, then that all is set
     await user.clear(screen.getByLabelText(/Stream name/i));

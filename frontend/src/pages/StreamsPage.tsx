@@ -1,27 +1,67 @@
-import { useNavigate } from "react-router-dom";
+import { useEffect } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { usePolling } from "../hooks/usePolling";
 import { api } from "../services/api";
 import { formatTime } from "../lib/format";
 import { useRig } from "../hooks/useRigData";
-import { useCreateStream } from "../components/AppShell";
+import { useCreateStream, useEditStream } from "../components/AppShell";
 import { Skeleton } from "../components/common";
 import { CameraIcon, EyeIcon, AlertIcon, ServerIcon, PlusIcon, FilmIcon } from "../components/icons";
 import { isProblem, StreamsTable } from "../components/StreamsTable";
 
+/**
+ * Streams: every stream ever created, live or stopped. The only page that creates, starts, stops,
+ * restarts and deletes streams (Insights and the Library link here).
+ */
 export function StreamsPage() {
   const rig = useRig();
   const navigate = useNavigate();
   const create = useCreateStream();
+  const edit = useEditStream();
   const list = rig.streams ?? [];
   const groups = usePolling(api.groups, 5000);
+  const canWrite = rig.user.can_write;
+  useEffect(() => { document.title = "Streams · RTSP Studio"; }, []);
+
+  // ?new=<videoId>: "New stream" from a Library video opens the dialog here, with that video picked
+  const [params, setParams] = useSearchParams();
+  const newFor = params.get("new");
+  useEffect(() => {
+    if (newFor === null || !rig.streams) return;
+    const next = new URLSearchParams(params);
+    next.delete("new");
+    setParams(next, { replace: true });
+    if (!canWrite) return;
+    const id = Number(newFor);
+    create(Number.isInteger(id) && id > 0 ? id : undefined);
+  }, [newFor, rig.streams, canWrite, create, params, setParams]);
+
+  // N: new stream (not while typing or in a dialog)
+  useEffect(() => {
+    if (!canWrite) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (el.closest?.("input, textarea, select, [role=dialog]") || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "n") { e.preventDefault(); create(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canWrite, create]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Streams</h1>
-          <p className="text-sm text-muted">Recorded videos published as live RTSP cameras.</p>
+          <p className="text-sm text-muted">One tile per video, with every stream that plays it, live or stopped. Start, stop
+            and restart them here; Start on a stopped stream opens its settings first.</p>
         </div>
+        {canWrite && (
+          <button className="btn-primary whitespace-nowrap" onClick={() => create()} title="New stream (N)">
+            <PlusIcon /> New stream
+            <span className="kbd hidden border-white/30 bg-white/15 text-white sm:inline">N</span>
+          </button>
+        )}
       </div>
 
       <StreamsSummary />
@@ -35,6 +75,7 @@ export function StreamsPage() {
         <StreamsTable streams={list} user={rig.user} onSelect={(s) => navigate(`/streams/${s.id}`)}
           onChanged={rig.refreshStreams} mediamtxDown={rig.mediamtx?.state === "DOWN"}
           groups={groups.data ?? []} onGroupsChanged={groups.refresh}
+          onEdit={canWrite ? edit : undefined} onAdd={canWrite ? (id) => create(id) : undefined}
           onClone={(s) => s.video_id && create(s.video_id, {
             videoId: s.video_id, name: s.name, mode: s.playback_mode, forceTranscode: s.force_transcode,
             clock: s.clock, clockTz: s.clock_tz,

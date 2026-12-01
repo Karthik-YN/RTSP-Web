@@ -3,7 +3,7 @@ import { api, ApiError, type StreamInput } from "../services/api";
 import { formatDuration, formatTime, parseTime, suggestName, validateName } from "../lib/format";
 import type { AppConfig, ClockTz, OutputConfig, Stream, ValidateResult, Video } from "../types/api";
 import { LivePlayer } from "./LivePlayer";
-import { CopyButton, ErrorBox, Modal, Pill, Spinner, WarnBox } from "./common";
+import { CopyButton, ErrorBox, Modal, Pill, Spinner, useToast, WarnBox } from "./common";
 import { leadInBody, leadInError, LeadInFields, type LeadInValue } from "./LeadIn";
 import { useRtspAddress } from "../hooks/useRtspAddress";
 import { useRigVideos, useSystemMaybe } from "../hooks/useRigData";
@@ -208,34 +208,80 @@ export function ClipperButton({ videoId, start, end, builtIn }: {
   );
 }
 
-export function CreateStreamDialog({ videos, streams, config, initialVideoId, template, onClose, onCreated, isAdmin }: {
+/** Settings that only apply at the next start (no restart of a live stream). */
+const LEAD_KEYS = new Set(["lead_in_mode", "lead_in_s", "hold_max_s", "clear_hold_max"]);
+
+/** How many streams (simulated cameras) one "New stream" can make at once. */
+export const STREAM_COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64];
+
+/** `count` free names `base_1`, `base_2`, … (skipping names already in use); just `base` for one stream. */
+export function seriesNames(base: string, count: number, existing: string[]): string[] {
+  if (count <= 1) return [base];
+  const taken = new Set(existing.map((e) => e.toLowerCase()));
+  const out: string[] = [];
+  for (let i = 1; out.length < count && i < 100000; i++) {
+    const n = `${base}_${i}`;
+    if (!taken.has(n.toLowerCase())) out.push(n);
+  }
+  return out;
+}
+
+/**
+ * New stream(s), or, with `edit`, the settings of an existing stream: the same form, filled in with what the
+ * stream has now. A stopped stream starts with the settings shown (changed or not); a live one restarts
+ * with them when something that affects the picture changed.
+ */
+export function CreateStreamDialog({ videos, streams, config, initialVideoId, template, edit: editOne, group, onClose, onCreated, isAdmin }: {
   videos: Video[]; streams: Stream[]; config: AppConfig; initialVideoId?: number; template?: StreamTemplate; isAdmin?: boolean;
+  /** an existing stream: edit its settings (and start it, if it is stopped) instead of creating one */
+  edit?: Stream;
+  /**
+   * Several stopped streams (a video's "Start all"): the form shows the first one's settings; what is changed
+   * is applied to every one of them, the rest keeps each stream's own value; then they all start.
+   */
+  group?: Stream[];
   onClose: () => void; onCreated: () => void;
 }) {
+  const many = group && group.length > 1 ? group : null;
+  const edit = editOne ?? group?.[0];
   const addr = useRtspAddress();
   const rigVideos = useRigVideos();
+  const system = useSystemMaybe();
+  const toast = useToast();
   const ready = useMemo(() => videos.filter((v) => v.status === "READY" && v.compat_mode !== "reject"), [videos]);
-  const existing = useMemo(() => streams.map((s) => s.name), [streams]);
-  const [videoId, setVideoId] = useState<number | null>(template?.videoId ?? initialVideoId ?? ready[0]?.id ?? null);
+  // names in use (in edit mode, not counting the stream's own name)
+  const existing = useMemo(() => (edit ? streams.filter((s) => s.id !== edit.id) : streams).map((s) => s.name), [streams, edit]);
+  const editLive = !!edit && ["RUNNING", "STARTING", "RESTARTING", "LEAD_IN", "WAITING_FOR_VIEWER"].includes(edit.status);
+  const [videoId, setVideoId] = useState<number | null>(edit?.video_id ?? template?.videoId ?? initialVideoId ?? ready[0]?.id ?? null);
   const video = ready.find((v) => v.id === videoId) ?? null;
   const liveVideo = rigVideos?.find((v) => v.id === videoId) ?? null; // fresh analytics tags after tagging
-  const [name, setName] = useState(() => template?.name ? suggestName(template.name, existing)
+  const [name, setName] = useState(() => edit ? edit.name : template?.name ? suggestName(template.name, existing)
     : video ? suggestName(video.filename, existing) : "");
-  const [nameTouched, setNameTouched] = useState(!!template?.name);
-  const [start, setStart] = useState(template?.start ?? "");
-  const [end, setEnd] = useState(template?.end ?? "");
-  const [mode, setMode] = useState<"loop" | "once">(template?.mode ?? "loop");
-  const [forceTranscode, setForceTranscode] = useState(template?.forceTranscode ?? false);
-  const [outputSize, setOutputSize] = useState<string>("original"); // same size as the file: no scaling unless asked
-  const [clock, setClock] = useState<{ on: boolean; tz: ClockTz }>({ on: template?.clock ?? false, tz: template?.clockTz ?? "IST" });
-  const [lead, setLead] = useState<LeadInValue>({
-    mode: config.default_lead_in_mode ?? "fixed", seconds: config.default_lead_in_s ?? 5, holdMax: null });
+  const [nameTouched, setNameTouched] = useState(!!template?.name || !!edit);
+  const [count, setCount] = useState(1);
+  const [start, setStart] = useState(edit ? (edit.start_offset_s > 0 ? formatTime(edit.start_offset_s, true) : "") : template?.start ?? "");
+  const [end, setEnd] = useState(edit ? (edit.end_offset_s !== null ? formatTime(edit.end_offset_s, true) : "") : template?.end ?? "");
+  const [mode, setMode] = useState<"loop" | "once">(edit?.playback_mode ?? template?.mode ?? "loop");
+  const [forceTranscode, setForceTranscode] = useState(edit ? !!edit.force_transcode : template?.forceTranscode ?? false);
+  // same size as the file: no scaling unless asked
+  const [outputSize, setOutputSize] = useState<string>(edit?.output_size ?? "original");
+  const [clock, setClock] = useState<{ on: boolean; tz: ClockTz }>(edit
+    ? { on: !!edit.clock, tz: edit.clock_tz ?? "IST" }
+    : { on: template?.clock ?? false, tz: template?.clockTz ?? "IST" });
+  // the lead-in it starts with (an existing stream's own, else the server default)
+  const [initialLead] = useState<LeadInValue>(() => ({
+    mode: edit?.lead_in_mode ?? config.default_lead_in_mode ?? "fixed",
+    seconds: edit?.lead_in_s ?? config.default_lead_in_s ?? 5,
+    holdMax: edit?.hold_max_s ?? null,
+  }));
+  const [lead, setLead] = useState<LeadInValue>(initialLead);
   const [slider, setSlider] = useState(0);
   const [server, setServer] = useState<ValidateResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [created, setCreated] = useState<Stream | null>(null);
+  const [created, setCreated] = useState<Stream[] | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
   const wide = useMediaQuery("(min-width: 1024px)");
   const formId = useId();
 
@@ -247,7 +293,16 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
 
   const st = parseTime(start);
   const en = parseTime(end);
-  const nameError = validateName(name, config.stream_name_pattern, config.reserved_names, existing);
+  const names = useMemo(() => seriesNames(name, count, existing), [name, count, existing]);
+  const nameError = (edit && editLive && name !== edit.name) ? "Stop the stream before renaming it (its RTSP URL changes)."
+    : names.map((n) => validateName(n, config.stream_name_pattern, config.reserved_names, existing)).find(Boolean) ?? null;
+  // starting more streams than the server's limit allows: the extra ones would be refused
+  const cap = system?.streams;
+  const free = cap ? Math.max(0, cap.max_active - cap.desired_running) : null;
+  const wanted = many ? many.length : edit ? 0 : count;
+  const countError = wanted > 0 && free !== null && wanted > free
+    ? `The server can run ${free} more stream${free === 1 ? "" : "s"} now (limit ${cap!.max_active}). ${many ? "Stop some first, or start these one by one." : "Pick fewer, or stop some first."}`
+    : null;
   const dur = video?.duration_s ?? null;
   let rangeError: string | null = st.error || en.error;
   if (!rangeError && dur !== null) {
@@ -258,7 +313,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
   }
 
   const body: StreamInput | null = video ? {
-    name, video_id: video.id, start: start.trim() || null, end: end.trim() || null, mode,
+    name: names[0] ?? name, video_id: video.id, start: start.trim() || null, end: end.trim() || null, mode,
     force_transcode: forceTranscode, output_size: outputSize,
     ...(config.features?.includes("clock_overlay") ? { clock: clock.on, clock_tz: clock.tz } : {}),
   } : null;
@@ -272,7 +327,12 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     setChecking(true);
     const t = setTimeout(async () => {
       try {
-        const r = await api.validate(body);
+        let r = await api.validate(body);
+        // editing: the stream's own name is "in use" by itself, not a problem
+        if (edit && body.name.toLowerCase() === edit.name.toLowerCase()) {
+          const errors = (r.errors ?? []).filter((e) => e.field !== "name");
+          r = { ...r, errors, ok: errors.length === 0 && r.effective_start_s != null };
+        }
         if (my === reqSeq.current) setServer(r);
       } catch (e) {
         if (my === reqSeq.current) setServer({ ok: false, errors: [{ field: null, message: (e as ApiError).message }] } as ValidateResult);
@@ -282,20 +342,52 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     }, 400);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoId, name, start, end, mode, forceTranscode, outputSize, rangeError, clock.on, clock.tz]);
+  }, [videoId, names[0], start, end, mode, forceTranscode, outputSize, rangeError, clock.on, clock.tz]);
 
   const serverErrors = server?.errors ?? [];
   const leadErr = lead.mode !== "none" ? leadInError(String(lead.seconds)) : null;
-  const canSubmit = !!body && !nameError && !rangeError && !submitting && server?.ok === true && !leadErr;
+  const canSubmit = !!body && !nameError && !countError && !rangeError && !submitting && server?.ok === true && !leadErr;
 
-  const submit = async () => {
-    if (!body) return;
+  // editing: only what differs from the stream now is sent
+  const changes = useMemo(() => {
+    if (!edit || !video) return {};
+    const c: Record<string, unknown> = {};
+    if (video.id !== edit.video_id) c.video_id = video.id;
+    if (!many && name !== edit.name) c.name = name;
+    if (Math.abs((st.seconds ?? 0) - edit.start_offset_s) > 0.0005) c.start = start.trim() || "0";
+    if (en.seconds === null && edit.end_offset_s !== null) c.clear_end = true;
+    else if (en.seconds !== null && (edit.end_offset_s === null || Math.abs(en.seconds - edit.end_offset_s) > 0.0005)) c.end = end.trim();
+    if (mode !== edit.playback_mode) c.mode = mode;
+    if (forceTranscode !== !!edit.force_transcode) c.force_transcode = forceTranscode;
+    if (outputSize !== (edit.output_size ?? "original")) c.output_size = outputSize;
+    if (config.features?.includes("clock_overlay") && (clock.on !== !!edit.clock || (clock.on && clock.tz !== (edit.clock_tz ?? "IST")))) {
+      c.clock = clock.on; c.clock_tz = clock.tz;
+    }
+    const lb = leadInBody(lead);
+    if (lb.lead_in_mode !== initialLead.mode || lb.lead_in_s !== initialLead.seconds
+      || (lb.lead_in_mode === "hold" && lb.hold_max_s !== initialLead.holdMax)) {
+      c.lead_in_mode = lb.lead_in_mode; c.lead_in_s = lb.lead_in_s;
+      if (lb.hold_max_s != null) c.hold_max_s = lb.hold_max_s; else c.clear_hold_max = true;
+    }
+    return c;
+  }, [edit, many, video, name, st.seconds, start, en.seconds, end, mode, forceTranscode, outputSize, clock.on, clock.tz, lead, initialLead, config.features]);
+  const changed = Object.keys(changes).length > 0;
+
+  /** Editing: save the changes, then (`andStart`) start the stopped stream. */
+  const saveEdit = async (andStart: boolean) => {
+    if (!edit) return;
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const s = await api.create({ ...body, start_now: true, ...leadInBody(lead) });
-      setCreated(s);
+      let version = edit.version;
+      if (changed) version = (await api.update(edit.id, version, changes as Parameters<typeof api.update>[2])).version;
+      if (andStart) await api.action(edit.id, "start", version);
+      const restarts = Object.keys(changes).some((k) => !LEAD_KEYS.has(k));
+      toast("ok", andStart ? `${name}: starting${changed ? " with the new settings" : ""}.`
+        : editLive ? `${name}: saved${restarts ? ", restarting with the new settings" : " (the lead-in applies at the next restart)"}.`
+          : `${name}: settings saved.`);
       onCreated();
+      onClose();
     } catch (e) {
       setSubmitError((e as ApiError).message);
     } finally {
@@ -303,17 +395,84 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     }
   };
 
+  /** Several streams: apply the changed settings to each, then (`andStart`) start them all. */
+  const saveMany = async (andStart: boolean) => {
+    if (!many) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    const failed: string[] = [];
+    try {
+      if (changed) {
+        for (const [i, s] of many.entries()) {
+          setProgress(`Saving ${i + 1} of ${many.length}…`);
+          try { await api.update(s.id, s.version, changes as Parameters<typeof api.update>[2]); }
+          catch (e) { failed.push(`${s.name}: ${(e as ApiError).message}`); }
+        }
+      }
+      if (failed.length === many.length) throw new Error(failed[0]);
+      if (andStart) {
+        setProgress(`Starting ${many.length}…`);
+        const ids = many.filter((s) => !failed.some((f) => f.startsWith(`${s.name}:`))).map((s) => s.id);
+        const r = await api.bulk(ids, "start");
+        for (const x of r.results ?? []) if (!x.ok) failed.push(`#${x.id}: ${x.error}`);
+      }
+      toast(failed.length ? "bad" : "ok", failed.length
+        ? `${many.length - failed.length} of ${many.length} done; ${failed[0]}`
+        : andStart ? `Starting ${many.length} streams${changed ? " with the new settings" : ""}.` : `Settings saved on ${many.length} streams.`);
+      onCreated();
+      onClose();
+    } catch (e) {
+      setSubmitError((e as Error).message);
+    } finally {
+      setSubmitting(false);
+      setProgress(null);
+    }
+  };
+
+  const submit = async () => {
+    if (!body) return;
+    if (many) { await saveMany(true); return; }
+    if (edit) { await saveEdit(!editLive); return; }
+    setSubmitting(true);
+    setSubmitError(null);
+    const made: Stream[] = [];
+    try {
+      for (const [i, n] of names.entries()) {
+        if (names.length > 1) setProgress(`Creating ${i + 1} of ${names.length}…`);
+        made.push(await api.create({ ...body, name: n, start_now: true, ...leadInBody(lead) }));
+      }
+      setCreated(made);
+      onCreated();
+    } catch (e) {
+      const msg = (e as ApiError).message;
+      if (made.length) { setCreated(made); onCreated(); toast("bad", `Created ${made.length} of ${names.length}: ${msg}`); }
+      else setSubmitError(msg);
+    } finally {
+      setSubmitting(false);
+      setProgress(null);
+    }
+  };
+
   if (created) {
+    const urls = created.map((s) => addr.url(s.rtsp_url));
     return (
-      <Modal title="Stream created" onClose={onClose}>
+      <Modal title={created.length === 1 ? "Stream created" : `${created.length} streams created`} onClose={onClose}>
         <p className="text-sm text-fg">
-          <b>{created.name}</b> is starting. Paste this URL into the Video Analytics portal as the camera's RTSP URL:
+          {created.length === 1 ? <><b>{created[0].name}</b> is starting.</> : <>They are starting, one every 2 seconds.</>}{" "}
+          Paste {created.length === 1 ? "this URL" : "these URLs"} into the Video Analytics portal as the camera's RTSP URL:
         </p>
-        <div className="mt-3 flex items-center gap-2 rounded-md bg-slate-950 px-3 py-2 font-mono text-sm text-emerald-300">
-          <span className="flex-1 break-all" data-testid="created-url">{addr.url(created.rtsp_url)}</span>
-          <CopyButton text={addr.url(created.rtsp_url)} label="Copy URL" />
+        <div className="mt-3 max-h-64 space-y-1 overflow-y-auto rounded-md bg-slate-950 px-3 py-2 font-mono text-sm text-emerald-300">
+          {created.map((s, i) => (
+            <div key={s.id} className="flex items-center gap-2">
+              <span className="flex-1 break-all" data-testid="created-url">{urls[i]}</span>
+              {created.length === 1 && <CopyButton text={urls[i]} label="Copy URL" />}
+            </div>
+          ))}
         </div>
-        <LivePlayer streamId={created.id} className="mt-3" />
+        {created.length > 1 && (
+          <div className="mt-2 flex justify-end"><CopyButton text={urls.join("\n") + "\n"} label={`Copy all ${created.length} URLs`} /></div>
+        )}
+        {created.length === 1 && <LivePlayer streamId={created[0].id} className="mt-3" />}
         <p className="mt-3 text-xs text-muted">
           The edge can be pointed at the URL right away; if it connects before the first frame is published, the
           server holds the connection until the stream is live.
@@ -323,7 +482,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     );
   }
 
-  const title = template ? "Clone stream" : "New stream";
+  const title = many ? `Start ${many.length} streams` : edit ? (editLive ? `Settings · ${edit.name}` : `Start ${edit.name}`) : template ? "Clone stream" : "New stream";
   if (ready.length === 0) {
     return (
       <Modal title={title} onClose={onClose} wide>
@@ -332,7 +491,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     );
   }
 
-  const url = addr.url(config.rtsp_url_template.replace("{name}", name));
+  const url = addr.url(config.rtsp_url_template.replace("{name}", names[0] ?? name));
   const plan = outputPlan(video, outputSize, config.output);
   const hasClock = !!config.features?.includes("clock_overlay");
   const sizeText = outputSize === "original"
@@ -345,11 +504,16 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
   const status: { tone: "muted" | "bad" | "ok"; text: string } =
     !video ? { tone: "muted", text: "Choose a video" }
       : nameError ? { tone: "bad", text: "Check the stream name" }
-        : rangeError ? { tone: "bad", text: "Check the start / end time" }
-          : leadErr ? { tone: "bad", text: "Check the lead-in seconds (Advanced)" }
-            : checking || !server ? { tone: "muted", text: "Checking with the server…" }
-              : !server.ok ? { tone: "bad", text: "The server found a problem (see Summary)" }
-                : { tone: "ok", text: `Ready · starts at once${reencode ? " · re-encoded" : " · sent as it is"}` };
+        : countError ? { tone: "bad", text: "Too many streams for the server's limit" }
+          : rangeError ? { tone: "bad", text: "Check the start / end time" }
+            : leadErr ? { tone: "bad", text: "Check the lead-in seconds (Advanced)" }
+              : checking || !server ? { tone: "muted", text: "Checking with the server…" }
+                : !server.ok ? { tone: "bad", text: "The server found a problem (see Summary)" }
+                  : progress ? { tone: "muted", text: progress }
+                    : many ? { tone: "ok", text: changed ? `Applies the changes to all ${many.length}, then starts them` : `Starts all ${many.length} with their own settings` }
+                    : edit ? { tone: "ok", text: editLive ? (changed ? "Saving restarts the stream with these settings" : "No changes")
+                      : changed ? "Starts with the changed settings" : "Starts with the same settings as before" }
+                      : { tone: "ok", text: `Ready · ${count > 1 ? `${count} streams, ` : ""}starts at once${reencode ? " · re-encoded" : " · sent as it is"}` };
 
   const setStartAt = (t: number) => setStart(t <= 0 ? "" : formatTime(t, false));
   const setEndAt = (t: number) => setEnd(dur !== null && t >= dur - 0.5 ? "" : formatTime(t, false));
@@ -362,6 +526,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
         <SummaryRow label="Plays">
           <span className="font-mono">{formatTime(st.seconds ?? 0, false)} → {en.seconds !== null ? formatTime(en.seconds, false) : formatTime(dur, false)}</span>
         </SummaryRow>
+        {count > 1 && <SummaryRow label="Streams">{count} cameras, same video</SummaryRow>}
         <SummaryRow label="Repeat">{mode === "loop" ? "Loop forever" : "Play once"} · 1×</SummaryRow>
         <SummaryRow label="Picture">{sizeText}</SummaryRow>
         {hasClock && <SummaryRow label="Clock">{clock.on ? `On · ${clock.tz}` : "Off"}</SummaryRow>}
@@ -411,14 +576,24 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
         <span className="truncate">{status.text}</span>
       </p>
       <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
-      <button type="submit" form={formId} className="btn-primary" disabled={!canSubmit}>
-        {submitting ? <Spinner /> : <PlayIcon className="h-3.5 w-3.5" />} Create &amp; start
+      {edit && !editLive && changed && (
+        <button type="button" className="btn-secondary" disabled={!canSubmit} onClick={() => (many ? saveMany(false) : saveEdit(false))}
+          title="Keep the new settings, leave the stream stopped">Save only</button>
+      )}
+      <button type="submit" form={formId} className="btn-primary" disabled={!canSubmit || (editLive && !changed)}>
+        {submitting ? <Spinner /> : <PlayIcon className="h-3.5 w-3.5" />}{" "}
+        {many ? (changed ? `Save & start ${many.length}` : `Start ${many.length}`)
+          : edit ? (editLive ? "Save & restart" : changed ? "Save & start" : "Start")
+          : count > 1 ? `Create & start ${count}` : <>Create &amp; start</>}
       </button>
     </div>
   );
 
   return (
-    <Modal title={title} subtitle="Plays a library video on an RTSP URL, like a camera" onClose={onClose} size="xl" footer={footer}>
+    <Modal title={title} onClose={onClose} size="xl" footer={footer}
+      subtitle={many ? "The first one's settings are shown: what you change applies to all of them, the rest stays as each has it"
+        : edit ? (editLive ? "It is live: saving restarts it with these settings (viewers reconnect)"
+        : "Its last settings are filled in: change anything, then start") : "Plays a library video on an RTSP URL, like a camera"}>
       <form id={formId} className="grid gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,1fr)_21rem]"
         onSubmit={(e) => { e.preventDefault(); if (canSubmit) submit(); }}>
         <div className="min-w-0 space-y-7">
@@ -441,17 +616,42 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
             )}
           </Section>
 
-          <Section title="Stream name">
-            <div>
-              <label className="sr-only" htmlFor="name">Stream name</label>
-              <input id="name" className={`input font-mono ${nameError ? "input-error" : ""}`} value={name}
-                aria-invalid={!!nameError} aria-describedby="name-help"
-                onChange={(e) => { setName(e.target.value); setNameTouched(true); }} autoComplete="off" spellCheck={false} />
-              <p id="name-help" className={`mt-1 text-xs ${nameError ? "text-red-600 dark:text-red-400" : "text-muted"}`}>
-                {nameError ?? <>Becomes the end of the URL: <span className="font-mono">{url}</span></>}
-              </p>
+          {many ? (
+            <Section title="Streams" aside={`${many.length} stopped`}>
+              <p className="font-mono text-sm" data-testid="group-names">{many.map((s) => s.name).join(", ")}</p>
+              {countError && <ErrorBox>{countError}</ErrorBox>}
+            </Section>
+          ) : (
+          <Section title={edit ? "Stream name" : "Streams"}>
+            <div className={edit ? "" : "grid gap-3 sm:grid-cols-[11rem_minmax(0,1fr)]"}>
+              {!edit && (
+                <div>
+                  <label htmlFor="count" className="mb-1 block text-sm font-medium text-fg">How many cameras</label>
+                  <select id="count" className={`input ${countError ? "input-error" : ""}`} value={count}
+                    onChange={(e) => setCount(Number(e.target.value))} aria-describedby="count-help">
+                    {STREAM_COUNTS.map((n) => <option key={n} value={n}>{n === 1 ? "1 stream" : `${n} streams`}</option>)}
+                  </select>
+                  <p id="count-help" className={`mt-1 text-xs ${countError ? "text-red-600 dark:text-red-400" : "text-muted"}`}>
+                    {countError ?? (free !== null ? `Room for ${free} more on this server` : "Each is its own camera URL")}
+                  </p>
+                </div>
+              )}
+              <div className="min-w-0">
+                <label className={edit ? "sr-only" : "mb-1 block text-sm font-medium text-fg"} htmlFor="name">
+                  {count > 1 ? "Name prefix" : "Stream name"}</label>
+                <input id="name" className={`input font-mono ${nameError ? "input-error" : ""}`} value={name}
+                  aria-invalid={!!nameError} aria-describedby="name-help" disabled={editLive}
+                  title={editLive ? "Stop the stream to rename it (its RTSP URL changes)" : undefined}
+                  onChange={(e) => { setName(e.target.value); setNameTouched(true); }} autoComplete="off" spellCheck={false} />
+                <p id="name-help" className={`mt-1 text-xs ${nameError ? "text-red-600 dark:text-red-400" : "text-muted"}`} data-testid="name-help">
+                  {nameError ?? (count > 1
+                    ? <>Names: <span className="font-mono">{names.slice(0, 3).join(", ")}{names.length > 3 ? ` … ${names[names.length - 1]}` : ""}</span></>
+                    : <>Becomes the end of the URL: <span className="font-mono">{url}</span></>)}
+                </p>
+              </div>
             </div>
           </Section>
+          )}
 
           <Section title="What plays" aside={dur !== null ? `File length ${formatTime(dur, false)}` : undefined}>
             {video && dur !== null && (

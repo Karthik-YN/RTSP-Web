@@ -4,10 +4,9 @@
  * server (POST /api/videos/{id}/clip), camera-style, so the result streams in copy mode.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../services/api";
 import { useRig } from "../hooks/useRigData";
-import { useCreateStream } from "../components/AppShell";
 import { ErrorBox, Spinner, WarnBox } from "../components/common";
 import { TagButton } from "../components/LibraryAnalytics";
 import { formatDuration, formatTime } from "../lib/format";
@@ -43,7 +42,9 @@ export function ClipperPage() {
   const id = Number(useParams().id);
   const [params] = useSearchParams();
   const { videos, user, refreshVideos } = useRig();
-  const openCreate = useCreateStream();
+  const navigate = useNavigate();
+  // streams are made on the Streams page: hand the clip over there
+  const openCreate = (videoId: number) => navigate(`/streams?new=${videoId}`);
   const video = videos?.find((v) => v.id === id) ?? null;
 
   const ref = useRef<HTMLVideoElement>(null);

@@ -3,14 +3,45 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useLiveStream, useRig } from "../hooks/useRigData";
 import { api, ApiError } from "../services/api";
 import { formatBitrate, formatTime, since } from "../lib/format";
-import type { BulkResult, Stream, StreamGroup, User } from "../types/api";
+import type { BulkResult, Stream, StreamGroup, User, Video } from "../types/api";
 import { ConfirmDialog, CopyButton, copyText, MoreMenu, Pill, StatusBadge, useToast } from "./common";
 import { GoButton, leadText } from "./LeadIn";
-import { CheckIcon, ChevronIcon, ClockIcon, CopyIcon, EyeIcon, FilmIcon, GridIcon, LockIcon, MenuIcon, PlayIcon, RestartIcon, SearchIcon, StopIcon, TrashIcon } from "./icons";
+import { CheckIcon, ChevronIcon, ClockIcon, CopyIcon, DownloadIcon, EditIcon, EyeIcon, GridIcon, LockIcon, LoopIcon, MenuIcon, PlayIcon, PlusIcon, RestartIcon, SearchIcon, StopIcon, TrashIcon } from "./icons";
 import { codeTone } from "./Naming";
 import { useRtspAddress } from "../hooks/useRtspAddress";
-import { StreamSetControls, useBulkRun } from "./BulkControls";
-import { frameHealth, readersTitle, type FrameHealth } from "../lib/edge";
+import { isStreamLive, StreamSetControls, useBulkRun } from "./BulkControls";
+import { buildEdgeCsv, downloadText, edgeCsvFilename, frameHealth, readersTitle, type FrameHealth } from "../lib/edge";
+
+/** The ⋯ menu of a set of streams (an analytics' streams): copy their RTSP URLs, or download a CSV for setting up an edge. */
+export function StreamsMenu({ streams, name, code, analyticsId }: {
+  streams: Stream[]; name: string; code?: string | null; analyticsId?: number;
+}) {
+  const { videos } = useRig();
+  const addr = useRtspAddress();
+  const toast = useToast();
+  if (!streams.length) return null;
+  const copyUrls = async () => {
+    try {
+      const text = analyticsId != null
+        ? await api.analyticsUrls(analyticsId, "txt", addr.param)
+        : streams.map((s) => addr.url(s.rtsp_url)).join("\n") + "\n";
+      if (await copyText(text)) toast("ok", `Copied ${text.trim().split("\n").filter(Boolean).length} RTSP URLs of ${name}.`);
+    } catch (e) { toast("bad", (e as ApiError).message); }
+  };
+  const save = () => {
+    try {
+      downloadText(edgeCsvFilename(name, code), buildEdgeCsv(streams, videos, (s) => addr.url(s.rtsp_url)));
+    } catch (e) { toast("bad", `Could not save the CSV: ${(e as Error).message}`); }
+  };
+  return (
+    <MoreMenu label={`More for ${name}`} items={[
+      { label: "Copy RTSP URLs", icon: <CopyIcon className="h-4 w-4" />, onClick: copyUrls,
+        title: "Every RTSP URL of these streams, one per line" },
+      { label: `Export ${name} for edge`, icon: <DownloadIcon className="h-4 w-4" />, onClick: save,
+        title: "CSV for edge setup: URL, status, resolution, fps, codec, keyframe interval, video" },
+    ]} />
+  );
+}
 
 const HEALTH_TONE = { healthy: "muted", slow: "warn", frozen: "bad" } as const;
 
@@ -113,23 +144,32 @@ const ACCENT: Record<string, string> = {
   LEAD_IN: "before:bg-sky-500", WAITING_FOR_VIEWER: "before:bg-indigo-500",
 };
 
-export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown, groups = [], onGroupsChanged, onClone }: {
+export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown, groups = [], onGroupsChanged, onClone, onEdit, onAdd }: {
   streams: Stream[]; user: User | null; onSelect: (s: Stream) => void; onChanged: () => void; mediamtxDown: boolean;
   groups?: StreamGroup[]; onGroupsChanged?: () => void; onClone?: (s: Stream) => void;
+  /** open the stream form with this stream's settings: Start on a stopped stream, and "Settings…" */
+  onEdit?: (s: Stream | Stream[]) => void;
+  /** "Add streams" on a video's tile: the New stream form with that video picked */
+  onAdd?: (videoId: number) => void;
 }) {
   const addr = useRtspAddress();
   const { request, busy, dialog } = useStreamActions(onChanged);
   const toast = useToast();
-  const [query, setQuery] = useState("");
-  // ?filter=live|problems|stopped (links from the Overview's numbers) picks the starting tab
+  // ?filter=live|problems|stopped (links from the Insights numbers) picks the starting tab;
+  // ?q= (a video's streams, from the Library) and ?analytics= (from an analytics) pre-fill the search / filter
   const [params] = useSearchParams();
+  const [query, setQuery] = useState(() => params.get("q") ?? "");
   const [filter, setFilter] = useState<Filter>(() => {
     const f = params.get("filter");
     return f === "live" || f === "problems" || f === "stopped" ? f : "all";
   });
   const [groupFilter, setGroupFilter] = useState<number | null>(null);
-  const [analyticsFilter, setAnalyticsFilter] = useState<number | null>(null);
+  const [analyticsFilter, setAnalyticsFilter] = useState<number | null>(() => {
+    const a = Number(params.get("analytics"));
+    return Number.isInteger(a) && a > 0 ? a : null;
+  });
   const { analytics, videos } = useRig();
+  const videoById = new Map((videos ?? []).map((v) => [v.id, v]));
   const videoFps = new Map((videos ?? []).map((v) => [v.id, v.fps]));
   // the stored thumbnail of each stream's video: no frame grab from the live stream (keeps the page light)
   const videoThumb = new Map((videos ?? []).map((v) => [v.id, v.thumbnail_url]));
@@ -245,7 +285,8 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
   const cardCtx: CardCtx = { user, busy, request, onSelect, onClone, onChanged, selecting, selected, toggle,
     analyticsOf: grouped ? () => null : analyticsOf, url: (s) => addr.url(s.rtsp_url), mediamtxDown,
     thumbOf: (s) => (s.video_id != null ? videoThumb.get(s.video_id) ?? null : null), now: Date.now(),
-    fpsOf: (s) => (s.video_id != null ? videoFps.get(s.video_id) ?? null : null) };
+    fpsOf: (s) => (s.video_id != null ? videoFps.get(s.video_id) ?? null : null),
+    videoOf: (s) => (s.video_id != null ? videoById.get(s.video_id) ?? null : null), onEdit, onAdd };
   const allShownSelected = shown.length > 0 && shown.every((s) => selected.has(s.id));
   const someShownSelected = shown.some((s) => selected.has(s.id));
 
@@ -347,11 +388,7 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
           {sections.map((sec) => {
             const body = view === "table"
               ? <StreamRowsTable streams={sec.items} c={cardCtx} />
-              : (
-                <div className="grid gap-3 xl:grid-cols-2 2xl:grid-cols-3">
-                  {sec.items.map((s) => <StreamCard key={s.id} s={s} c={cardCtx} />)}
-                </div>
-              );
+              : <VideoTiles streams={sec.items} c={cardCtx} />;
             if (sec.key === "all") return <div key={sec.key}><h2 className="sr-only">All streams</h2>{body}</div>;
             const open = !!q || !folded.includes(sec.key);
             const liveN = sec.items.filter(isLive).length;
@@ -366,7 +403,11 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
                   <span className="text-sm text-muted"><b className={liveN ? "text-emerald-700 dark:text-emerald-400" : "text-fg"}>{liveN}</b> live of {sec.items.length}</span>
                   {probN > 0 && <span className="rounded-full bg-red-500 px-2 text-xs font-semibold text-white">{probN} need attention</span>}
                   {sec.link && <Link to={sec.link} className="text-xs text-brand hover:underline">Open analytics</Link>}
-                  {user?.can_write && <div className="ml-auto"><StreamSetControls streams={sec.items} allLabels showRestart label={`the streams of ${sec.title}`} /></div>}
+                  <div className="ml-auto flex items-center gap-1.5">
+                    {user?.can_write && <StreamSetControls streams={sec.items} allLabels showRestart label={`the streams of ${sec.title}`} />}
+                    <StreamsMenu streams={sec.items} name={sec.title} code={sec.code}
+                      analyticsId={sec.key.startsWith("a") ? Number(sec.key.slice(1)) : undefined} />
+                  </div>
                 </div>
                 {open && body}
               </section>
@@ -401,13 +442,13 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
   );
 }
 
-function IconButton({ label, onClick, disabled, tone, children }: {
-  label: string; onClick: () => void; disabled?: boolean; tone?: "go" | "danger"; children: React.ReactNode;
+function IconButton({ label, hint, onClick, disabled, tone, children }: {
+  label: string; hint?: string; onClick: () => void; disabled?: boolean; tone?: "go" | "danger"; children: React.ReactNode;
 }) {
   const color = tone === "go" ? "text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
     : tone === "danger" ? "text-red-600 hover:bg-red-500/10 dark:text-red-400" : "text-muted hover:bg-surface-2 hover:text-fg";
   return (
-    <button type="button" onClick={onClick} disabled={disabled} title={label} aria-label={label}
+    <button type="button" onClick={onClick} disabled={disabled} title={hint ?? label} aria-label={label}
       className={`rounded-lg border border-line bg-surface p-1.5 transition disabled:opacity-40 ${color}`}>
       {children}
     </button>
@@ -443,6 +484,9 @@ interface CardCtx {
   now: number;
   /** the source video's fps (expected output fps), null when unknown */
   fpsOf: (s: Stream) => number | null;
+  videoOf: (s: Stream) => Video | null;
+  onEdit?: (s: Stream | Stream[]) => void;
+  onAdd?: (videoId: number) => void;
 }
 
 /** "Up 3m 34s" for a running stream, "last ran 7h ago" for a stopped one. */
@@ -495,7 +539,7 @@ function Notices({ s, can, onChanged }: { s: Stream; can: boolean; onChanged: ()
   );
 }
 
-/** Start/Stop (the one main action) and a ⋯ menu with the rest. */
+/** Start, Stop and Restart (always all three, the ones that don't apply disabled) and a ⋯ menu with the rest. */
 function Actions({ s, c }: { s: Stream; c: CardCtx }) {
   const can = canControl(s, c.user);
   if (!can) {
@@ -503,13 +547,18 @@ function Actions({ s, c }: { s: Stream; c: CardCtx }) {
       ? <span className="shrink-0 text-subtle" title={`Protected by ${s.owner}`}><LockIcon /></span> : null;
   }
   const b = c.busy[s.id];
+  const live = isStreamLive(s);
   return (
     <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
-      {isLive(s)
-        ? <IconButton label="Stop" disabled={b} onClick={() => c.request(s, "stop")}><StopIcon /></IconButton>
-        : <IconButton label="Start" tone="go" disabled={b} onClick={() => c.request(s, "start")}><PlayIcon /></IconButton>}
+      <IconButton label={live ? `Start (${s.name} is already live)` : `Start ${s.name}`} tone="go" disabled={b || live}
+        hint={c.onEdit && !live ? `Start ${s.name}: opens its settings (video, start / end, loop, output) first` : undefined}
+        onClick={() => (c.onEdit ? c.onEdit(s) : c.request(s, "start"))}><PlayIcon /></IconButton>
+      <IconButton label={live ? `Stop ${s.name}` : `Stop (${s.name} is not live)`} tone="danger" disabled={b || !live}
+        onClick={() => c.request(s, "stop")}><StopIcon /></IconButton>
+      <IconButton label={`Restart ${s.name}`} disabled={b} onClick={() => c.request(s, "restart")}><RestartIcon /></IconButton>
       <MoreMenu label={`More actions for ${s.name}`} items={[
-        { label: "Restart", icon: <RestartIcon />, onClick: () => c.request(s, "restart"), disabled: b },
+        ...(c.onEdit ? [{ label: "Settings…", icon: <EditIcon />, onClick: () => c.onEdit!(s),
+          title: live ? "Change its settings: it restarts with them" : "Change its settings, with or without starting it" }] : []),
         ...(c.onClone ? [{ label: "Clone…", icon: <CopyIcon />, onClick: () => c.onClone!(s) }] : []),
         { label: "Delete…", icon: <TrashIcon />, onClick: () => c.request(s, "delete"), danger: true, disabled: b },
       ]} />
@@ -517,29 +566,107 @@ function Actions({ s, c }: { s: Stream; c: CardCtx }) {
   );
 }
 
-function StreamCard({ s, c }: { s: Stream; c: CardCtx }) {
-  const can = canControl(s, c.user);
-  const a = c.analyticsOf(s);
-  const up = upText(s, c.now);
+/** How many streams a video's tile lists before "Show all". */
+const TILE_LIMIT = 8;
+
+/** One tile per video: the video, and every stream that plays it. */
+function VideoTiles({ streams, c }: { streams: Stream[]; c: CardCtx }) {
+  const by = new Map<string, Stream[]>();
+  for (const s of streams) {
+    const k = s.video_id != null ? `v${s.video_id}` : `p${s.source_rel_path}`;
+    by.set(k, [...(by.get(k) ?? []), s]);
+  }
+  const tiles = [...by.entries()].map(([k, items]) => {
+    const v = c.videoOf(items[0]);
+    return { key: k, video: v, title: v?.filename ?? items[0].source_rel_path.split("/").pop() ?? items[0].source_rel_path, items };
+  }).sort((x, y) => x.title.localeCompare(y.title, undefined, { numeric: true, sensitivity: "base" }));
   return (
-    <article onClick={() => c.onSelect(s)} tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") c.onSelect(s); }}
-      className={`card group relative cursor-pointer overflow-hidden p-4 pl-5 transition hover:-translate-y-px hover:shadow-pop before:absolute before:inset-y-0 before:left-0 before:w-1 ${ACCENT[s.status]} ${c.selected.has(s.id) ? "ring-2 ring-brand" : ""}`}
-      aria-label={`Stream ${s.name}, ${s.status}`} title={detailsTitle(s)}>
-      <div className="flex items-start gap-3">
-        {c.selecting && (
-          <input type="checkbox" className="mt-1 h-4 w-4 accent-blue-600" checked={c.selected.has(s.id)}
-            onClick={(e) => e.stopPropagation()} onChange={() => c.toggle(s.id)} aria-label={`Select ${s.name}`} />
-        )}
-        <span className="hidden h-11 w-[4.5rem] shrink-0 overflow-hidden rounded-md bg-slate-800 sm:block" data-testid="card-thumb">
-          {c.thumbOf(s) && (
-            <img src={c.thumbOf(s)!} alt="" loading="lazy" decoding="async"
-              className={`h-full w-full object-cover ${s.status === "RUNNING" ? "" : "opacity-40 grayscale"}`}
+    <div className="grid items-start gap-3 xl:grid-cols-2 2xl:grid-cols-3">
+      {tiles.map((t) => <VideoTile key={t.key} video={t.video} title={t.title} streams={t.items} c={c} />)}
+    </div>
+  );
+}
+
+function VideoTile({ video, title, streams, c }: { video: Video | null; title: string; streams: Stream[]; c: CardCtx }) {
+  const [showAll, setShowAll] = useState(false);
+  const live = streams.filter(isLive).length;
+  const problems = streams.filter(isProblem).length;
+  const mine = streams.filter((s) => canControl(s, c.user));
+  const shown = showAll ? streams : streams.slice(0, TILE_LIMIT);
+  const thumb = c.thumbOf(streams[0]);
+  const meta = video ? [
+    video.width && video.height ? `${video.display_width ?? video.width}×${video.display_height ?? video.height}` : null,
+    video.fps ? `${Math.round(video.fps * 100) / 100} fps` : null,
+    video.duration_s ? formatTime(video.duration_s, false) : null,
+  ].filter(Boolean).join(" · ") : "Video no longer in the library";
+  const tags = [...new Map((video?.analytics ?? []).map((a) => [a.id, a])).values()];
+  return (
+    <div role="group" aria-label={`Video ${title}, ${live} of ${streams.length} streams live`} data-testid="video-tile"
+      className={`card overflow-hidden ${problems ? "ring-1 ring-red-500/40" : ""}`}>
+      <div className="flex items-start gap-3 p-3">
+        <span className="h-14 w-24 shrink-0 overflow-hidden rounded-md bg-slate-800" data-testid="card-thumb">
+          {thumb && (
+            <img src={thumb} alt="" loading="lazy" decoding="async"
+              className={`h-full w-full object-cover ${live ? "" : "opacity-50 grayscale"}`}
               onError={(e) => { (e.target as HTMLImageElement).style.visibility = "hidden"; }} />
           )}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="truncate font-mono text-[15px] font-semibold">{s.name}</h3>
+          <h3 className="truncate text-[15px] font-semibold" title={streams[0].source_rel_path}>{title}</h3>
+          <p className="text-xs text-muted">{meta}</p>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-muted"><b className={live ? "text-emerald-700 dark:text-emerald-400" : "text-fg"}>{live}</b> live of {streams.length}</span>
+            {problems > 0 && <span className="rounded-full bg-red-500 px-2 font-semibold text-white">{problems} need attention</span>}
+            {tags.map((a) => <span key={a.id} className="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand">{a.name}</span>)}
+          </div>
+        </div>
+        <StreamsMenu streams={streams} name={title} />
+      </div>
+      {c.user?.can_write && (
+        <div className="flex flex-wrap items-center gap-1.5 border-y border-line bg-surface-2/60 px-3 py-2" data-testid="tile-controls">
+          {mine.length > 0 && <StreamSetControls streams={mine} allLabels showRestart of={title} label={`the streams of ${title}`}
+            onStart={c.onEdit ? (stopped) => c.onEdit!(stopped.length === 1 ? stopped[0] : stopped) : undefined} />}
+          {c.onAdd && video && (
+            <button className="btn-secondary btn-xs ml-auto" onClick={() => c.onAdd!(video.id)}
+              title={`New stream(s) from ${title}: pick how many cameras, start / end, loop…`}>
+              <PlusIcon className="h-3.5 w-3.5" /> Add streams</button>
+          )}
+        </div>
+      )}
+      <ul className="divide-y divide-line" aria-label={`Streams of ${title}`}>
+        {shown.map((s) => <li key={s.id}><StreamLine s={s} c={c} /></li>)}
+      </ul>
+      {streams.length > TILE_LIMIT && (
+        <button className="w-full border-t border-line py-1.5 text-xs font-medium text-brand hover:bg-surface-2" onClick={() => setShowAll(!showAll)}>
+          {showAll ? "Show fewer" : `Show all ${streams.length} streams`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** "00:00:10 → end · loop": what the stream plays. */
+function playText(s: Stream): string {
+  return `${formatTime(s.start_offset_s, false)} → ${s.end_offset_s !== null ? formatTime(s.end_offset_s, false) : "end"}`;
+}
+
+/** One stream inside its video's tile: status, what it plays, its URL, and its own Start / Stop / Restart. */
+function StreamLine({ s, c }: { s: Stream; c: CardCtx }) {
+  const can = canControl(s, c.user);
+  const a = c.analyticsOf(s);
+  const up = upText(s, c.now);
+  return (
+    <article onClick={() => c.onSelect(s)} tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) c.onSelect(s); }}
+      className={`relative cursor-pointer px-3 py-2 pl-4 transition hover:bg-surface-2 before:absolute before:inset-y-0 before:left-0 before:w-1 ${ACCENT[s.status]} ${c.selected.has(s.id) ? "bg-brand-soft" : ""}`}
+      aria-label={`Stream ${s.name}, ${s.status}`} title={detailsTitle(s)}>
+      <div className="flex items-center gap-2">
+        {c.selecting && (
+          <input type="checkbox" className="h-4 w-4 shrink-0 accent-blue-600" checked={c.selected.has(s.id)}
+            onClick={(e) => e.stopPropagation()} onChange={() => c.toggle(s.id)} aria-label={`Select ${s.name}`} />
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <h4 className="truncate font-mono text-sm font-semibold">{s.name}</h4>
             <StatusBadge status={s.status} title={s.status_detail} />
             <LiveFrameChip s={s} expected={c.fpsOf(s)} />
             {s.clock ? <Pill tone="info" title={`The rig's clock (${s.clock_tz}) is drawn on every frame (re-encoded live)`}>clock {s.clock_tz}</Pill>
@@ -550,22 +677,19 @@ function StreamCard({ s, c }: { s: Stream; c: CardCtx }) {
             )}
             {s.protected && c.user?.auth_enabled && <Pill tone="info" title={`Protected by ${s.owner}`}><LockIcon className="h-3 w-3" />{s.owner}</Pill>}
           </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted">
+            <span className="flex items-center gap-1 font-mono" title="Start → end in the video, and loop or play once">
+              {s.playback_mode === "loop" ? <LoopIcon className="h-3.5 w-3.5 text-subtle" /> : null}{playText(s)}{s.playback_mode === "loop" ? "" : " · once"}
+            </span>
+            <span className="flex items-center gap-1" title={readersTitle(s)} data-testid="viewers">
+              <EyeIcon className="h-3.5 w-3.5 text-subtle" />{c.mediamtxDown ? "?" : s.runtime.viewer_count}
+            </span>
+            {up && <span className="flex items-center gap-1"><ClockIcon className="h-3.5 w-3.5 text-subtle" />{up}</span>}
+            <span onClick={(e) => e.stopPropagation()} title={c.url(s)}><CopyButton text={c.url(s)} label="Copy URL" /></span>
+          </div>
           {s.note && <p className="mt-0.5 line-clamp-1 text-xs text-muted" title={s.note}>“{s.note}”</p>}
         </div>
         <Actions s={s} c={c} />
-      </div>
-
-      <div className="mt-3 flex items-center gap-2 rounded-lg bg-surface-2 px-2.5 py-1.5 ring-1 ring-inset ring-line" onClick={(e) => e.stopPropagation()}>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted" title={c.url(s)}>{c.url(s)}</span>
-        <CopyButton text={c.url(s)} label="Copy URL" />
-      </div>
-
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-        <span className="flex min-w-0 items-center gap-1"><FilmIcon className="h-3.5 w-3.5 text-subtle" /><span className="max-w-[14rem] truncate">{s.source_rel_path}</span></span>
-        <span className="flex items-center gap-1" title={readersTitle(s)} data-testid="viewers">
-          <EyeIcon className="h-3.5 w-3.5 text-subtle" />{c.mediamtxDown ? "?" : s.runtime.viewer_count}
-        </span>
-        {up && <span className="flex items-center gap-1"><ClockIcon className="h-3.5 w-3.5 text-subtle" />{up}</span>}
       </div>
       <Notices s={s} can={can} onChanged={c.onChanged} />
     </article>

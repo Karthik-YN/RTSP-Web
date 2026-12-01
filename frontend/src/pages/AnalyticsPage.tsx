@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { usePolling } from "../hooks/usePolling";
 import { useRig } from "../hooks/useRigData";
 import { useRtspAddress } from "../hooks/useRtspAddress";
@@ -11,14 +11,13 @@ import {
 } from "../components/common";
 import { isVideoFile, useUploads } from "../components/UploadQueue";
 import { codeTone } from "../components/Naming";
-import { queueText, StreamsTable } from "../components/StreamsTable";
-import { StreamSetControls } from "../components/BulkControls";
+import { queueText } from "../components/StreamsTable";
 import { GoButton, leadInBody, LeadInFields, leadText, type LeadInValue } from "../components/LeadIn";
 import { videoProblems } from "../lib/libraryFilters";
 import { blockedShape, ClipperButton, ClockField, FastStartNotice, OutputSizeField, outputPlan, SHAPE_TEXT } from "../components/CreateStreamDialog";
 import { Section, Segmented, videoChips } from "../components/FormParts";
 import {
-  CameraIcon, ChevronIcon, CopyIcon, DownloadIcon, EditIcon, EyeIcon, FilmIcon, MonitorIcon, PlayIcon, SearchIcon, StopIcon, TrashIcon, UploadIcon,
+  CameraIcon, ChevronIcon, CopyIcon, DownloadIcon, EditIcon, EyeIcon, FilmIcon, MonitorIcon, SearchIcon, TrashIcon, UploadIcon,
 } from "../components/icons";
 
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || "camera";
@@ -36,13 +35,10 @@ export function AnalyticsPage() {
   const [uploading, setUploading] = useState<string[]>([]);
   const [over, setOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [confirmStop, setConfirmStop] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
   const changed = () => { refresh(); refreshAnalytics(); refreshStreams(); refreshVideos(); };
-  // Videos (the cards, as always) | Streams (this analytics' streams in the full Streams list: select, bulk, table)
-  const [params, setParams] = useSearchParams();
-  const tab: "videos" | "streams" = params.get("tab") === "streams" ? "streams" : "videos";
-  const navigate = useNavigate();
+  // the old "Streams" tab: its streams are started/stopped on the Streams page now
+  const [params] = useSearchParams();
+  const oldStreamsTab = params.get("tab") === "streams";
 
   /** Add library videos to this analytics (each once; repeats are skipped by the server). */
   const addVideos = async (ids: number[], label: string) => {
@@ -77,23 +73,11 @@ export function AnalyticsPage() {
     uploadFiles(Array.from(e.dataTransfer.files));
   };
 
+  if (oldStreamsTab) return <Navigate to={`/streams?analytics=${id}`} replace />;
   if (loading && !data) return <PageSkeleton />;
   if (error && !data) return <ErrorBox>{error.message}</ErrorBox>;
   if (!data) return null;
 
-  const bulk = async (action: "start" | "stop") => {
-    setBusy(action);
-    try {
-      const r = await api.analyticsAction(id, action);
-      toast(r.failed ? "bad" : "ok", `${action === "start" ? "Started" : "Stopped"} ${r.ok} stream(s)` +
-        (r.failed ? `, ${r.failed} failed` : ""));
-      changed();
-    } catch (e) {
-      toast("bad", (e as ApiError).message);
-    } finally {
-      setBusy(null);
-    }
-  };
   const copyAll = async () => {
     try {
       const txt = await api.analyticsUrls(id, "txt", addr.param);
@@ -130,15 +114,10 @@ export function AnalyticsPage() {
           <Link className="btn-secondary" to={`/library?analytics=${data.id}`} title="The library, showing only this analytics' videos">
             <FilmIcon /> In library
           </Link>
-          {user.can_write && data.streams > 0 && (
-            <>
-              <button className="btn-secondary" disabled={!!busy} onClick={() => bulk("start")}>
-                {busy === "start" ? <Spinner /> : <PlayIcon />} Start all
-              </button>
-              <button className="btn-secondary" disabled={!!busy} onClick={() => setConfirmStop(true)}>
-                {busy === "stop" ? <Spinner /> : <StopIcon />} Stop all
-              </button>
-            </>
+          {data.streams > 0 && (
+            <Link className="btn-secondary" to={`/streams?analytics=${data.id}`} title={`Start, stop or restart the streams of ${data.name}`}>
+              <CameraIcon /> Manage streams
+            </Link>
           )}
           {data.streams > 0 && (
             <>
@@ -151,18 +130,7 @@ export function AnalyticsPage() {
         </div>
       </div>
 
-      <div className="flex gap-1 border-b border-line" role="tablist" aria-label={`${data.name} views`}>
-        {([["videos", `Videos (${data.slots.length})`], ["streams", `Streams (${data.streams})`]] as const).map(([k, label]) => (
-          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setParams(k === "videos" ? {} : { tab: k }, { replace: true })}
-            className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${tab === k ? "border-brand text-brand" : "border-transparent text-muted hover:text-fg"}`}>
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {tab === "streams" ? (
-        <AnalyticsStreams slotIds={new Set(data.slots.map((sl) => sl.id))} onOpen={(sid) => navigate(`/streams/${sid}`)} onChanged={changed} />
-      ) : data.slots.length === 0 && uploading.length === 0 ? (
+      {data.slots.length === 0 && uploading.length === 0 ? (
         <div className="card flex flex-col items-center gap-3 px-6 py-12 text-center" data-testid="analytics-empty">
           <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft text-brand"><FilmIcon className="h-6 w-6" /></span>
           <div>
@@ -199,25 +167,8 @@ export function AnalyticsPage() {
           onUpload={() => { setPicking(false); fileInput.current?.click(); }}
           onPick={(v) => { setPicking(false); addVideos([v.id], v.filename); }} />
       )}
-      {confirmStop && (
-        <ConfirmDialog title={`Stop all streams of ${data.name}?`} confirmLabel="Stop all" danger
-          message={<>All {data.streams} stream(s) stop. Edges reading them lose their feed until you start them again
-            (the URLs stay the same).</>}
-          onCancel={() => setConfirmStop(false)} onConfirm={() => { setConfirmStop(false); bulk("stop"); }} />
-      )}
     </div>
   );
-}
-
-/** The streams of one analytics in the full Streams list (cards or table, select all, start/stop, ⋯). */
-function AnalyticsStreams({ slotIds, onOpen, onChanged }: { slotIds: Set<number>; onOpen: (id: number) => void; onChanged: () => void }) {
-  const { streams, user, mediamtx } = useRig();
-  const mine = (streams ?? []).filter((s) => s.slot_id != null && slotIds.has(s.slot_id));
-  if (!mine.length) {
-    return <div className="card p-8 text-center text-sm text-muted">No streams yet. Open the Videos tab and press <b>New stream</b> on a video.</div>;
-  }
-  return <StreamsTable streams={mine} user={user} onSelect={(s) => onOpen(s.id)} onChanged={onChanged}
-    mediamtxDown={mediamtx?.state === "DOWN"} />;
 }
 
 function PageSkeleton() {
@@ -256,7 +207,7 @@ function Header({ data, canWrite, onSaved }: { data: AnalyticsDetail; canWrite: 
   return (
     <div>
       <nav className="text-sm text-muted" aria-label="Breadcrumb">
-        <Link to="/" className="hover:text-brand hover:underline">Overview</Link> › {data.category.name} ›
+        <Link to="/" className="hover:text-brand hover:underline">Insights</Link> › {data.category.name} ›
       </nav>
       <h1 className="flex flex-wrap items-center gap-2 text-2xl font-bold tracking-tight">
         {data.name}
@@ -396,17 +347,13 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
         {/* streams */}
         {slot.streams.length > 0 && (
           <>
-            {canWrite && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wide text-subtle">
-                  {slot.streams.length} stream{slot.streams.length === 1 ? "" : "s"}
-                </span>
-                <span className="ml-auto">
-                  <StreamSetControls streams={slot.streams} allLabels
-                    label={`the streams of '${slot.title}'`} />
-                </span>
-              </div>
-            )}
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-subtle">
+                {slot.streams.length} stream{slot.streams.length === 1 ? "" : "s"}
+              </span>
+              <Link to={`/streams?analytics=${slot.analytics_id}`} className="ml-auto text-xs text-brand hover:underline"
+                title="Start, stop or restart them on the Streams page">Manage on Streams →</Link>
+            </div>
             <ul className="divide-y divide-line rounded-lg border border-line">
               {slot.streams.map((s) => <StreamRow key={s.id} s={s} canWrite={canWrite} onChanged={onChanged} />)}
             </ul>
@@ -467,7 +414,7 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
       )}
       {dialog === "remove" && (
         slot.streams.length > 0 ? (
-          <ConfirmDialog title="Delete its streams first" confirmLabel="OK" onConfirm={() => setDialog(null)} onCancel={() => setDialog(null)}
+          <ConfirmDialog title="Delete its streams first (on the Streams page)" confirmLabel="OK" onConfirm={() => setDialog(null)} onCancel={() => setDialog(null)}
             message={<>'{slot.title}' still has {slot.streams.length} stream(s). Delete them first, so no edge loses its
               camera by accident. The video itself stays in the library either way.</>} />
         ) : (
@@ -493,16 +440,10 @@ function UploadingOverlay({ name }: { name: string }) {
   );
 }
 
+/** One stream of a video: status, viewers, URL. Starting, stopping and deleting happen on the Streams page. */
 function StreamRow({ s, canWrite, onChanged }: { s: Stream; canWrite: boolean; onChanged: () => void }) {
   const addr = useRtspAddress();
   const toast = useToast();
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const live = s.desired_state === "RUNNING";
-  const act = async (fn: () => Promise<unknown>, done: string) => {
-    setBusy(true);
-    try { await fn(); toast("ok", done); onChanged(); } catch (e) { toast("bad", (e as ApiError).message); } finally { setBusy(false); }
-  };
   const rt = s.runtime;
   return (
     <li className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 text-sm">
@@ -526,19 +467,7 @@ function StreamRow({ s, canWrite, onChanged }: { s: Stream; canWrite: boolean; o
           onClick={async () => { if (await copyText(addr.url(s.rtsp_url))) toast("ok", "RTSP URL copied."); }}>
           <CopyIcon className="h-3.5 w-3.5" />
         </button>
-        {canWrite && (
-          live
-            ? <button className="btn-ghost btn-xs" disabled={busy} onClick={() => act(() => api.action(s.id, "stop"), `${s.name} stopped`)} title="Stop"><StopIcon className="h-3.5 w-3.5" /></button>
-            : <button className="btn-ghost btn-xs" disabled={busy} onClick={() => act(() => api.action(s.id, "start"), `${s.name} starting`)} title="Start (same URL)"><PlayIcon className="h-3.5 w-3.5" /></button>
-        )}
-        {canWrite && <button className="btn-ghost btn-xs text-red-600" disabled={busy} onClick={() => setConfirm(true)} title="Delete stream"><TrashIcon className="h-3.5 w-3.5" /></button>}
       </div>
-      {confirm && (
-        <ConfirmDialog title={`Delete ${s.name}?`} confirmLabel="Delete" danger onCancel={() => setConfirm(false)}
-          message={<>The URL <span className="font-mono">{addr.url(s.rtsp_url)}</span> stops working for good
-            {rt.viewer_count ? <> and <b>{rt.viewer_count} viewer(s)</b> are disconnected now</> : null}. The video stays in the library.</>}
-          onConfirm={() => { setConfirm(false); act(() => api.remove(s.id), `${s.name} deleted`); }} />
-      )}
     </li>
   );
 }

@@ -163,6 +163,8 @@ export interface Video {
    * copied onto the server; otherwise the user name. */
   uploader?: string;
   uploaded_at?: string | null;
+  /** When the library first saw the file (uploaded or copied onto the server); older servers omit it. */
+  created_at?: string | null;
   uploaded_from?: string | null;
   /** Readable browser/OS or tool from the upload's User-Agent, e.g. "Windows · Chrome". */
   uploaded_device?: string | null;

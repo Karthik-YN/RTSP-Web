@@ -124,14 +124,12 @@ describe("Overview (main page)", () => {
     expect(screen.queryByRole("article", { name: "Analytics videoANPR" })).toBeNull(); // still folded
   });
 
-  it("starts all stopped streams of a category with one click", async () => {
-    mockFetch({ ...overviewRoutes, "/api/streams/bulk": { ok: 1, failed: 0, results: [{ id: 32, ok: true }] } });
-    const u = userEvent.setup();
+  it("has no start/stop: each analytics links to its streams on the Streams page", async () => {
+    mockFetch(overviewRoutes);
     wrap(<OverviewPage />);
     const tile = await screen.findByRole("article", { name: "Analytics videoANPR" });
-    await u.click(within(tile).getByRole("button", { name: "Start all" }));
-    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith("/api/streams/bulk",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ stream_ids: [32], action: "start" }) })));
+    expect(within(tile).getByRole("link", { name: /Streams/ })).toHaveAttribute("href", "/streams?analytics=11");
+    expect(screen.queryByRole("button", { name: /Start all|Stop all|^Start \d|^Stop \d/ })).toBeNull();
   });
 
   it("jumps to the search with /", async () => {

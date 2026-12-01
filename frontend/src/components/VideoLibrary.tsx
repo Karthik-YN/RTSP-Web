@@ -4,12 +4,12 @@ import { api, ApiError } from "../services/api";
 import { useUploads } from "./UploadQueue";
 import { formatBitrate, formatBytes, formatDuration, formatTime, since } from "../lib/format";
 import {
-  applyLibraryFilters, filtersActive, NO_FILTERS, SORT_LABEL, uploaderName, uploaders, videoProblems,
+  addedAt, applyLibraryFilters, filtersActive, isNewUntagged, NO_FILTERS, SORT_LABEL, uploaderName, uploaders, videoProblems,
   type AnalyticsFilter, type LibraryFilters, type SortKey,
 } from "../lib/libraryFilters";
 import type { Conversion, ConvertFit, ConvertProfile, OutputConfig, PreviewConfig, User, Video } from "../types/api";
 import { useRig } from "../hooks/useRigData";
-import { isStreamLive, StreamSetControls } from "./BulkControls";
+import { isStreamLive } from "./BulkControls";
 import { NameChips, RenameDialog } from "./Naming";
 import { AnalyticsFilterSelect, AssignDialog, TagButton } from "./LibraryAnalytics";
 import { SHAPE_TEXT } from "./CreateStreamDialog";
@@ -24,9 +24,8 @@ export const PAGE = 48;
 type View = "grid" | "list";
 const VIEW_KEY = "rig02.library.view";
 
-export function VideoLibrary({ videos, loading, user, onChanged, onCreateStream }: {
+export function VideoLibrary({ videos, loading, user, onChanged }: {
   videos: Video[]; loading: boolean; user: User | null; onChanged: () => void;
-  onCreateStream: (videoId: number) => void;
 }) {
   const toast = useToast();
   const rig = useRig();
@@ -132,7 +131,7 @@ export function VideoLibrary({ videos, loading, user, onChanged, onCreateStream 
   }, [usableAll]);
 
   const common = {
-    canWrite, isAdmin: !!user?.is_admin, onCreateStream, onDelete: setDeleting, onConvert: conv.start,
+    canWrite, isAdmin: !!user?.is_admin, onDelete: setDeleting, onConvert: conv.start,
     onCancel: conv.cancel, out, onFit: setFitting, preview, onAssign,
     onToggle: selecting ? toggle : undefined,
   };
@@ -494,7 +493,7 @@ function FilePlayer({ v, onClose, onConvert, job }: {
 
 /** Memoised: the library re-renders on every poll, a card only when its own video or job changes. */
 interface ItemProps {
-  v: Video; canWrite: boolean; isAdmin: boolean; onCreateStream: (id: number) => void; onDelete: (v: Video) => void;
+  v: Video; canWrite: boolean; isAdmin: boolean; onDelete: (v: Video) => void;
   job?: Conversion; onConvert: (v: Video, opts?: { profile: ConvertProfile; fit?: ConvertFit }) => Promise<string | null>;
   onCancel: (j: Conversion) => void; out?: OutputConfig; onFit: (v: Video) => void; preview?: PreviewConfig;
   onAssign?: (v: Video) => void;
@@ -540,25 +539,22 @@ function Flags({ v, out, onOpen, sameAs }: { v: Video; out?: OutputConfig; onOpe
   );
 }
 
-function MainAction({ v, canWrite, blocked, job, onCreateStream, onFit, onPlay, compact = false }: {
-  v: Video; canWrite: boolean; blocked: boolean; job?: Conversion; onCreateStream: (id: number) => void;
+/**
+ * The tile's main button: Play (or, for a video that cannot be streamed as it is, "16:9 copy").
+ * Streams are made on the Streams page, not here.
+ */
+function MainAction({ v, canWrite, blocked, job, onFit, onPlay, compact = false }: {
+  v: Video; canWrite: boolean; blocked: boolean; job?: Conversion;
   onFit: (v: Video) => void; onPlay: () => void; compact?: boolean;
 }) {
-  const cls = compact ? "btn-primary btn-xs whitespace-nowrap" : "btn-primary min-w-0 flex-1 whitespace-nowrap px-2";
   const label = (t: string) => compact ? <span className="hidden sm:inline">{t}</span> : t;
-  if (canWrite && blocked && v.copy_16x9_id) {
-    return <button className={cls} onClick={() => onCreateStream(v.copy_16x9_id!)} title="Streams the 16:9 copy of this video"
-      aria-label={`Stream the 16:9 copy of ${v.filename}`}><CameraIcon /> {label("New stream (copy)")}</button>;
-  }
-  if (canWrite && blocked) {
+  if (canWrite && blocked && !v.copy_16x9_id) {
+    const cls = compact ? "btn-primary btn-xs whitespace-nowrap" : "btn-primary min-w-0 flex-1 whitespace-nowrap px-2";
     return <button className={cls} onClick={() => onFit(v)} disabled={!!job} aria-label={`Make a 16:9 copy of ${v.filename}`}
       title="Streams must be 16:9: make a 16:9 copy (the original is kept)"><RefreshIcon /> {label("16:9 copy")}</button>;
   }
-  if (canWrite) {
-    return <button className={cls} onClick={() => onCreateStream(v.id)} aria-label={`New stream from ${v.filename}`} title="Publish this video as an RTSP camera">
-      <CameraIcon /> {label("New stream")}</button>;
-  }
-  return <button className={compact ? "btn-secondary btn-xs" : "btn-secondary min-w-0 flex-1 whitespace-nowrap px-2"} onClick={onPlay}><PlayIcon /> {label("Play")}</button>;
+  return <button className={compact ? "btn-secondary btn-xs" : "btn-secondary min-w-0 flex-1 whitespace-nowrap px-2"} onClick={onPlay}
+    aria-label={`Play ${v.filename}`}><PlayIcon /> {label("Play")}</button>;
 }
 
 /** Everything besides the main button: one ⋯ menu instead of a row of icons. */
@@ -609,16 +605,18 @@ function SelectBox({ v, selected, onToggle, className = "" }: { v: Video; select
 }
 
 const VideoCard = memo(function VideoCard(p: ItemProps) {
-  const { v, canWrite, isAdmin, onCreateStream, onDelete, job, onConvert: convertVideo, onCancel, out, onFit, preview, onAssign,
+  const { v, canWrite, isAdmin, onDelete, job, onConvert: convertVideo, onCancel, out, onFit, preview, onAssign,
     onToggle, selected } = p;
   const onConvert = () => convertVideo(v);
   const { blocked, reasons } = itemFlags(v, out, canWrite);
   const [playing, setPlaying] = useState(false);
   const [details, setDetails] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const fresh = isNewUntagged(v);
   return (
-    <div className={`card flex flex-col overflow-hidden ${selected ? "ring-2 ring-brand" : ""}`}
-      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 22rem" }}>
+    <div className={`card flex flex-col overflow-hidden ${selected ? "ring-2 ring-brand" : fresh ? "ring-2 ring-amber-500" : ""}`}
+      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 22rem" }} data-new={fresh || undefined}
+      aria-label={`Video ${v.filename}${fresh ? ", new, not in any analytics yet" : ""}`} role="article">
       {/* Fixed 16:9 box: portrait and 4:3 thumbnails are letterboxed inside it, so every card has the same height. */}
       <div className="group relative aspect-video shrink-0 overflow-hidden bg-slate-900" data-testid="thumb-box">
         {v.thumbnail_url
@@ -627,9 +625,14 @@ const VideoCard = memo(function VideoCard(p: ItemProps) {
           : <div className="absolute inset-0 flex items-center justify-center"><FilmIcon className="h-8 w-8 text-muted" /></div>}
         <button className="absolute inset-0 flex items-center justify-center bg-black/0 transition hover:bg-black/30"
           onClick={() => (onToggle ? onToggle(v) : setPlaying(true))} aria-label={onToggle ? `Select ${v.filename}` : `Play ${v.filename}`}
-          title={onToggle ? "Select" : "Play in the browser"} tabIndex={onToggle ? -1 : 0}>
-          {!onToggle && <span className="rounded-full bg-black/60 p-3 text-white opacity-80 group-hover:opacity-100"><PlayIcon className="h-6 w-6" /></span>}
+          tabIndex={onToggle ? -1 : 0}>
+          {!onToggle && <span className="rounded-full bg-black/60 p-3 text-white opacity-80 transition group-hover:opacity-0 group-focus-within:opacity-0"><PlayIcon className="h-6 w-6" /></span>}
         </button>
+        <HoverInfo v={v} hint={onToggle ? "Click to select" : "Click to play"} />
+        {fresh && (
+          <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow transition group-hover:opacity-0"
+            data-testid="new-badge">New</span>
+        )}
         <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[11px] text-white" data-testid="res-chip">
           {v.display_width && v.display_height ? `${v.display_width}×${v.display_height}` : `${v.width}×${v.height}`}
         </span>
@@ -656,15 +659,23 @@ const VideoCard = memo(function VideoCard(p: ItemProps) {
           {v.fps ? `${v.fps.toFixed(3).replace(/\.?0+$/, "")} fps` : "–"} · {v.video_codec}{v.bit_depth && v.bit_depth !== 8 ? ` ${v.bit_depth}-bit` : ""} · {formatBytes(v.size_bytes)}
         </div>
         <UploaderLine v={v} />
-        <div className="flex flex-wrap items-center gap-1">
-          {!!v.analytics?.length && <AnalyticsChips v={v} />}
-          {canWrite && <TagButton videoIds={[v.id]} />}
-        </div>
+        {fresh ? (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-amber-500/10 px-2 py-1.5 text-xs text-amber-800 ring-1 ring-inset ring-amber-500/30 dark:text-amber-300"
+            data-testid="tag-prompt">
+            <span className="flex-1">New video: {canWrite ? "add it to its analytics." : "not in any analytics yet."}</span>
+            {canWrite && <TagButton videoIds={[v.id]} />}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1">
+            {!!v.analytics?.length && <AnalyticsChips v={v} />}
+            {canWrite && <TagButton videoIds={[v.id]} />}
+          </div>
+        )}
         <Flags v={v} out={out} onOpen={() => setDetails(true)} sameAs={p.sameAs} />
         {job && <ConversionProgress job={job} onCancel={canWrite ? onCancel : undefined} />}
-        {v.streams_using > 0 && canWrite && <VideoStreamsBar videoId={v.id} />}
+        {v.streams_using > 0 && <VideoStreamsLink v={v} />}
         <div className="mt-auto flex gap-1 pt-1">
-          <MainAction v={v} canWrite={canWrite} blocked={blocked} job={job} onCreateStream={onCreateStream} onFit={onFit}
+          <MainAction v={v} canWrite={canWrite} blocked={blocked} job={job} onFit={onFit}
             onPlay={() => setPlaying(true)} />
           <ItemMenu v={v} canWrite={canWrite} isAdmin={isAdmin} out={out} job={job} onAssign={onAssign} onDelete={onDelete}
             onConvert={convertVideo} onPlay={() => setPlaying(true)} onDetails={() => setDetails(true)}
@@ -679,42 +690,89 @@ const VideoCard = memo(function VideoCard(p: ItemProps) {
   );
 });
 
-/** Live/total streams made from one video, with fast Start all / Stop all buttons. */
-function VideoStreamsBar({ videoId }: { videoId: number }) {
+/** Live/total streams made from one video, linking to them on the Streams page (where they are started and stopped). */
+function VideoStreamsLink({ v }: { v: Video }) {
   const { streams } = useRig();
-  const mine = (streams ?? []).filter((s) => s.video_id === videoId);
+  const mine = (streams ?? []).filter((s) => s.video_id === v.id);
   if (!mine.length) return null;
   const live = mine.filter(isStreamLive).length;
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-surface-2 px-2 py-1.5 ring-1 ring-inset ring-line">
-      <span className="flex-1 text-xs text-muted" title={mine.map((s) => s.name).join(", ")}>
-        <b className={live ? "text-emerald-700 dark:text-emerald-400" : "text-fg"}>{live}</b>/{mine.length} live
-      </span>
-      <StreamSetControls streams={mine} allLabels label={`the streams of this video (${mine.map((s) => s.name).join(", ")})`} />
+    <Link to={`/streams?q=${encodeURIComponent(v.rel_path)}`} data-testid="video-streams"
+      className="flex items-center gap-2 rounded-lg bg-surface-2 px-2 py-1.5 text-xs text-muted ring-1 ring-inset ring-line hover:text-fg"
+      title={`${mine.map((s) => s.name).join(", ")}. Start, stop or restart them on the Streams page.`}>
+      <CameraIcon className="h-3.5 w-3.5" />
+      <span className="flex-1"><b className={live ? "text-emerald-700 dark:text-emerald-400" : "text-fg"}>{live}</b>/{mine.length} streams live</span>
+      <span className="text-brand">Manage →</span>
+    </Link>
+  );
+}
+
+/** Everything worth knowing about a video at a glance, for hover titles (list rows). */
+export function videoSummary(v: Video): string {
+  const added = addedAt(v);
+  return [
+    v.filename,
+    v.rel_path !== v.filename ? `Path: ${v.rel_path}` : null,
+    `${v.display_width ?? v.width}×${v.display_height ?? v.height}${v.fps ? ` · ${v.fps.toFixed(2).replace(/\.?0+$/, "")} fps` : ""} · ${v.video_codec ?? "?"}`,
+    `${formatTime(v.duration_s, false)} · ${formatBytes(v.size_bytes)}${v.bitrate_bps ? ` · ${formatBitrate(v.bitrate_bps)}` : ""}`,
+    `Uploaded by ${uploaderName(v)}${added ? ` · ${new Date(added).toLocaleString()}` : ""}`,
+    `Analytics: ${v.analytics?.length ? [...new Set(v.analytics.map((a) => a.name))].join(", ") : "none yet"}`,
+    `Streams: ${v.streams_using}`,
+  ].filter(Boolean).join("\n");
+}
+
+/** The info panel that covers a card's snapshot on hover (or keyboard focus): name and metadata. */
+function HoverInfo({ v, hint }: { v: Video; hint: string }) {
+  const added = addedAt(v);
+  const analytics = [...new Set((v.analytics ?? []).map((a) => a.name))];
+  const fps = v.fps ? `${v.fps.toFixed(2).replace(/\.?0+$/, "")} fps` : null;
+  return (
+    <div className="pointer-events-none absolute inset-0 flex flex-col gap-0.5 bg-black/80 p-2.5 text-[11px] leading-snug text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+      data-testid="hover-info" aria-hidden="true">
+      <div className="truncate font-mono text-xs font-semibold">{v.filename}</div>
+      <div className="truncate text-white/85">
+        {[`${v.display_width ?? v.width}×${v.display_height ?? v.height}`, fps, v.video_codec?.toUpperCase()].filter(Boolean).join(" · ")}
+      </div>
+      <div className="truncate text-white/85">
+        {[formatTime(v.duration_s, false), formatBytes(v.size_bytes), v.bitrate_bps ? formatBitrate(v.bitrate_bps) : null,
+          v.keyframe_interval_s ? `GOP ${v.keyframe_interval_s.toFixed(1)} s` : null].filter(Boolean).join(" · ")}
+      </div>
+      <div className="truncate text-white/85">
+        By {uploaderName(v)}{added ? ` · ${since(new Date(added).toISOString())} ago` : ""}
+      </div>
+      <div className="truncate text-white/85">
+        {analytics.length ? `Analytics: ${analytics.join(", ")}` : <span className="text-amber-300">Not in any analytics yet</span>}
+      </div>
+      <div className="mt-auto flex items-center justify-between text-white/70">
+        <span>{v.streams_using ? `${v.streams_using} stream${v.streams_using > 1 ? "s" : ""}` : "No streams"}</span>
+        <span>{hint}</span>
+      </div>
     </div>
   );
 }
 
 /** One line per video: compact, for scanning long libraries. */
 const VideoRow = memo(function VideoRow(p: ItemProps) {
-  const { v, canWrite, isAdmin, onCreateStream, onDelete, job, onConvert: convertVideo, onCancel, out, onFit, preview, onAssign,
+  const { v, canWrite, isAdmin, onDelete, job, onConvert: convertVideo, onCancel, out, onFit, preview, onAssign,
     onToggle, selected } = p;
   const { blocked, reasons } = itemFlags(v, out, canWrite);
   const [playing, setPlaying] = useState(false);
   const [details, setDetails] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const fresh = isNewUntagged(v);
   return (
-    <div role="listitem" className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 sm:flex-nowrap ${selected ? "bg-brand-soft" : ""}`}
+    <div role="listitem" className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 sm:flex-nowrap ${selected ? "bg-brand-soft" : fresh ? "bg-amber-500/10" : ""}`}
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 4.5rem" }} data-testid="video-row">
       {onToggle && <SelectBox v={v} selected={selected} onToggle={onToggle} />}
       <button className="relative aspect-video w-24 shrink-0 overflow-hidden rounded-md bg-slate-900"
-        onClick={() => setPlaying(true)} aria-label={`Play ${v.filename}`} title="Play in the browser">
+        onClick={() => setPlaying(true)} aria-label={`Play ${v.filename}`} title={`${videoSummary(v)}\n\nClick to play`}>
         {v.thumbnail_url && <img src={v.thumbnail_url} alt="" loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-contain" />}
         <span className="absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 font-mono text-[10px] text-white">{formatTime(v.duration_s, false)}</span>
       </button>
       <div className="min-w-0 flex-1 basis-40">
         <div className="flex items-center gap-1">
-          <span className="truncate font-mono text-sm font-medium" title={v.rel_path}>{v.rel_path}</span>
+          {fresh && <span className="shrink-0 rounded bg-amber-500 px-1 text-[10px] font-bold uppercase text-white" data-testid="new-badge">New</span>}
+          <span className="truncate font-mono text-sm font-medium" title={videoSummary(v)}>{v.rel_path}</span>
           <button className="shrink-0 rounded p-0.5 text-muted hover:text-fg" onClick={() => setDetails(true)}
             aria-label={`Details of ${v.filename}`} title="Details and uploader"><InfoIcon className="h-3.5 w-3.5" /></button>
           <span className="hidden shrink-0 md:inline"><NameChips v={v} onRename={canWrite ? () => setRenaming(true) : undefined} /></span>
@@ -734,7 +792,7 @@ const VideoRow = memo(function VideoRow(p: ItemProps) {
       {job && <div className="w-full sm:w-48"><ConversionProgress job={job} onCancel={canWrite ? onCancel : undefined} /></div>}
       <div className="ml-auto flex shrink-0 items-center gap-1">
         {canWrite && <TagButton videoIds={[v.id]} compact />}
-        <MainAction v={v} canWrite={canWrite} blocked={blocked} job={job} onCreateStream={onCreateStream} onFit={onFit}
+        <MainAction v={v} canWrite={canWrite} blocked={blocked} job={job} onFit={onFit}
           onPlay={() => setPlaying(true)} compact />
         <ItemMenu v={v} canWrite={canWrite} isAdmin={isAdmin} out={out} job={job} onAssign={onAssign} onDelete={onDelete}
           onConvert={convertVideo} onPlay={() => setPlaying(true)} onDetails={() => setDetails(true)}

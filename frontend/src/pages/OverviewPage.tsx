@@ -1,57 +1,24 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useRig } from "../hooks/useRigData";
-import { useRtspAddress } from "../hooks/useRtspAddress";
-import { api, ApiError } from "../services/api";
 import type { AnalyticsItem, Stream, Video } from "../types/api";
-import { copyText, MoreMenu, Skeleton, useToast } from "../components/common";
-import { isStreamLive, StreamSetControls } from "../components/BulkControls";
+import { Skeleton, useToast } from "../components/common";
+import { isStreamLive } from "../components/BulkControls";
 import { NewAnalyticsDialog } from "../components/AppShell";
 import { codeTone } from "../components/Naming";
 import { isProblem } from "../components/StreamsTable";
-import { AlertIcon, CameraIcon, ChevronIcon, CopyIcon, DownloadIcon, EyeIcon, FilmIcon, PlusIcon, SearchIcon, ServerIcon } from "../components/icons";
-import { buildEdgeCsv, downloadText, edgeCsvFilename } from "../lib/edge";
-
-/** Download a CSV of these streams with what an edge needs (URL, resolution, fps, codec, keyframes). */
-/** The ⋯ menu of an analytics' streams: copy their RTSP URLs, or download a CSV for setting up an edge. */
-export function StreamsMenu({ streams, name, code, analyticsId }: {
-  streams: Stream[]; name: string; code?: string | null; analyticsId?: number;
-}) {
-  const { videos } = useRig();
-  const addr = useRtspAddress();
-  const toast = useToast();
-  if (!streams.length) return null;
-  const copyUrls = async () => {
-    try {
-      const text = analyticsId != null
-        ? await api.analyticsUrls(analyticsId, "txt", addr.param)
-        : streams.map((s) => addr.url(s.rtsp_url)).join("\n") + "\n";
-      if (await copyText(text)) toast("ok", `Copied ${text.trim().split("\n").filter(Boolean).length} RTSP URLs of ${name}.`);
-    } catch (e) { toast("bad", (e as ApiError).message); }
-  };
-  const save = () => {
-    try {
-      downloadText(edgeCsvFilename(name, code), buildEdgeCsv(streams, videos, (s) => addr.url(s.rtsp_url)));
-    } catch (e) { toast("bad", `Could not save the CSV: ${(e as Error).message}`); }
-  };
-  return (
-    <MoreMenu label={`More for ${name}`} items={[
-      { label: "Copy RTSP URLs", icon: <CopyIcon className="h-4 w-4" />, onClick: copyUrls,
-        title: "Every RTSP URL of these streams, one per line" },
-      { label: `Export ${name} for edge`, icon: <DownloadIcon className="h-4 w-4" />, onClick: save,
-        title: "CSV for edge setup: URL, status, resolution, fps, codec, keyframe interval, video" },
-    ]} />
-  );
-}
+import { AlertIcon, CameraIcon, ChevronIcon, EyeIcon, FilmIcon, PlusIcon, SearchIcon, ServerIcon } from "../components/icons";
 
 const FOLDED_KEY = "rig02.overview.folded";
 const NONE = -1; // the "Not in any analytics" section
 
 /**
- * The main page: every analytics, grouped by category, with its videos, live streams and fast start/stop.
+ * The Overview tab of Insights: every analytics, grouped by category, with its videos and stream counts.
+ * Read-only for streams: starting, stopping and restarting happen on the Streams page (each tile links there).
  * Built only from what the dashboard already polls (analytics tree, streams, videos).
+ * `embedded`: shown inside the Insights page (which has the page title).
  */
-export function OverviewPage() {
+export function OverviewPage({ embedded = false }: { embedded?: boolean }) {
   const { analytics, streams, videos, user, refreshAnalytics } = useRig();
   const toast = useToast();
   const [q, setQ] = useState("");
@@ -61,7 +28,7 @@ export function OverviewPage() {
     try { return JSON.parse(localStorage.getItem(FOLDED_KEY) ?? `[${NONE}]`); } catch { return [NONE]; }
   });
   const searchRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { document.title = "Overview · RTSP Studio"; }, []);
+  useEffect(() => { if (!embedded) document.title = "Overview · RTSP Studio"; }, [embedded]);
   // "/" jumps to the search (unless typing in a field already)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -117,10 +84,12 @@ export function OverviewPage() {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
-          <p className="text-sm text-muted">Every analytics with its videos and live streams. Open one to manage it.</p>
-        </div>
+        {embedded
+          ? <p className="text-sm text-muted">Every analytics with its videos and streams. Start, stop and restart streams on the Streams page.</p>
+          : <div>
+              <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
+              <p className="text-sm text-muted">Every analytics with its videos and live streams. Open one to see it.</p>
+            </div>}
         {user.can_write && (
           <button className="btn-secondary" onClick={() => setAdding(true)}><PlusIcon /> New analytics</button>
         )}
@@ -156,7 +125,7 @@ export function OverviewPage() {
             const catStreams = c.analytics.flatMap((a) => index.streamsOf.get(a.id) ?? []);
             return (
               <Section key={c.id} id={c.id} title={c.name} open={!!needle || !folded.includes(c.id)} onToggle={() => toggle(c.id)}
-                streams={catStreams} label={`all streams of ${c.name}`}>
+                streams={catStreams}>
                 {busy.length > 0 && (
                   <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
                     {busy.map((a) => (
@@ -170,7 +139,7 @@ export function OverviewPage() {
           })}
           {cat === null && !needle && (index.loose.length > 0 || index.looseVideos.length > 0) && (
             <Section id={NONE} title="Not in any analytics" open={!folded.includes(NONE)} onToggle={() => toggle(NONE)}
-              streams={index.loose} label="the streams not in any analytics"
+              streams={index.loose}
               note={`${index.looseVideos.length} videos, ${index.loose.length} streams`}>
               <Unassigned streams={index.loose} videos={index.looseVideos} />
             </Section>
@@ -204,8 +173,8 @@ function Stat({ icon, tone, label, value, sub, to }: {
     : <div className="card flex items-center gap-3 p-4">{body}</div>;
 }
 
-function Section({ id, title, open, onToggle, streams, label, note, children }: {
-  id: number; title: string; open: boolean; onToggle: () => void; streams: Stream[]; label: string; note?: string; children: ReactNode;
+function Section({ id, title, open, onToggle, streams, note, children }: {
+  id: number; title: string; open: boolean; onToggle: () => void; streams: Stream[]; note?: string; children: ReactNode;
 }) {
   const live = streams.filter(isStreamLive).length;
   const problems = streams.filter(isProblem).length;
@@ -219,7 +188,6 @@ function Section({ id, title, open, onToggle, streams, label, note, children }: 
           {note ?? (streams.length ? <><b className={live ? "text-emerald-700 dark:text-emerald-400" : "text-fg"}>{live}</b> live of {streams.length} streams</> : "no streams yet")}
         </span>
         {problems > 0 && <span className="rounded-full bg-red-500 px-2 text-xs font-semibold text-white" title="Streams that need attention">{problems} need attention</span>}
-        <div className="ml-auto"><StreamSetControls streams={streams} label={label} /></div>
       </div>
       {open && children}
     </section>
@@ -242,12 +210,12 @@ function OverviewStats() {
       <Stat icon={<EyeIcon />} tone="text-blue-600 bg-blue-500/10 dark:text-blue-400" label="Viewers"
         value={system ? `${system.viewers ?? "?"}` : null} sub="edges and testers reading" to="/streams?filter=live" />
       <Stat icon={<ServerIcon />} tone="text-violet-600 bg-violet-500/10 dark:text-violet-400" label="Capacity"
-        value={cap ? `${cap.desired_running}/${cap.max_active}` : null} sub={cap ? `${cap.transcoding}/${cap.max_transcode} transcoding` : ""} to="/system?tab=settings" />
+        value={cap ? `${cap.desired_running}/${cap.max_active}` : null} sub={cap ? `${cap.transcoding}/${cap.max_transcode} transcoding` : ""} to="/?tab=settings" />
     </div>
   );
 }
 
-/** One analytics: name and code, counts, up to 4 thumbnails, and the actions people use most. */
+/** One analytics: name and code, counts, up to 4 thumbnails; links to its page and to its streams (controlled there). */
 export function AnalyticsTile({ a, streams, videos }: { a: AnalyticsItem; streams: Stream[]; videos: Video[] }) {
   const live = streams.filter(isStreamLive).length;
   const viewers = streams.reduce((n, s) => n + (s.runtime?.viewer_count ?? 0), 0);
@@ -287,8 +255,11 @@ export function AnalyticsTile({ a, streams, videos }: { a: AnalyticsItem; stream
       )}
       <div className="mt-auto flex flex-wrap items-center gap-1.5">
         <Link to={`/analytics/${a.id}`} className="btn-primary btn-xs">Open</Link>
-        <StreamSetControls streams={streams} allLabels label={`the streams of ${a.name}`} />
-        <span className="ml-auto"><StreamsMenu streams={streams} name={a.name} code={a.code} analyticsId={a.id} /></span>
+        {streams.length > 0 && (
+          <Link to={`/streams?analytics=${a.id}`} className="btn-secondary btn-xs" title={`Start, stop or restart the streams of ${a.name}`}>
+            <CameraIcon className="h-3.5 w-3.5" /> Streams
+          </Link>
+        )}
       </div>
     </article>
   );
@@ -321,7 +292,6 @@ function Unassigned({ streams, videos }: { streams: Stream[]; videos: Video[] })
       <div className="flex flex-wrap gap-2">
         <Link className="btn-secondary btn-xs" to="/library?analytics=none"><FilmIcon className="h-3.5 w-3.5" /> {videos.length} videos in the library</Link>
         <Link className="btn-secondary btn-xs" to="/streams"><CameraIcon className="h-3.5 w-3.5" /> Streams page</Link>
-        <StreamsMenu streams={streams} name="Not in any analytics" />
       </div>
       {streams.length > 0 && (
         <ul className="flex flex-wrap gap-1.5" aria-label="Streams not in any analytics">

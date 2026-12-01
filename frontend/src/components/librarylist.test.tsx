@@ -5,7 +5,7 @@ import { ToastProvider } from "./common";
 import { UploadQueueProvider } from "./UploadQueue";
 import { RigDataProvider } from "../hooks/useRigData";
 import { PAGE, VideoLibrary } from "./VideoLibrary";
-import { applyLibraryFilters, NO_FILTERS, uploaders, videoNotes, videoProblems } from "../lib/libraryFilters";
+import { applyLibraryFilters, isNewUntagged, NO_FILTERS, uploaders, videoNotes, videoProblems } from "../lib/libraryFilters";
 import type { AppConfig, User, Video } from "../types/api";
 
 const admin: User = { username: "anonymous", role: "admin", can_write: true, is_admin: true, auth_enabled: false };
@@ -78,7 +78,7 @@ function show(videos: Video[]) {
       <MemoryRouter>
         <RigDataProvider user={admin} config={config}>
           <UploadQueueProvider onUploaded={() => {}}>
-            <VideoLibrary videos={videos} loading={false} user={admin} onChanged={() => {}} onCreateStream={() => {}} />
+            <VideoLibrary videos={videos} loading={false} user={admin} onChanged={() => {}} />
           </UploadQueueProvider>
         </RigDataProvider>
       </MemoryRouter>
@@ -177,5 +177,58 @@ describe("same content twice", () => {
     const flags = screen.getAllByTestId("same-as");
     expect(flags).toHaveLength(1);
     expect(flags[0]).toHaveTextContent("Same video as gate.mp4");
+  });
+});
+
+describe("new videos and hover info", () => {
+  beforeEach(() => localStorage.clear());
+  const hoursAgo = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+
+  it("counts a video as new for 7 days after it arrives, until it is tagged", () => {
+    expect(isNewUntagged(vid(1, "a.mp4", { created_at: hoursAgo(2) }))).toBe(true);
+    expect(isNewUntagged(vid(1, "a.mp4", { uploaded_at: hoursAgo(2) }))).toBe(true); // older servers: upload time
+    expect(isNewUntagged(vid(1, "a.mp4", { created_at: hoursAgo(24 * 8) }))).toBe(false);
+    expect(isNewUntagged(vid(1, "a.mp4", { created_at: hoursAgo(2), analytics: [{ id: 16, name: "FireSmoke", slot_id: 1 }] }))).toBe(false);
+    expect(isNewUntagged(vid(1, "a.mp4", { created_at: hoursAgo(2), status: "INVALID" }))).toBe(false);
+    expect(isNewUntagged(vid(1, "a.mp4"))).toBe(false); // unknown arrival time
+  });
+
+  it("highlights a new untagged video and asks for its analytics", () => {
+    show([vid(1, "new.mp4", { created_at: hoursAgo(1) }), fire]);
+    const card = screen.getByRole("article", { name: /Video new\.mp4, new, not in any analytics yet/ });
+    expect(within(card).getByTestId("new-badge")).toHaveTextContent("New");
+    expect(within(card).getByTestId("tag-prompt")).toHaveTextContent("New video: add it to its analytics.");
+    const tagged = screen.getByRole("article", { name: "Video Fire.mp4" });
+    expect(within(tagged).queryByTestId("new-badge")).toBeNull();
+  });
+
+  it("shows the name and metadata over the snapshot on hover", () => {
+    show([vid(2, "gate.mp4", { uploaded_by: "alice", uploaded_at: hoursAgo(3), analytics: [{ id: 16, name: "FireSmoke", slot_id: 1 }] })]);
+    const info = screen.getByTestId("hover-info");
+    expect(info).toHaveTextContent("gate.mp4");
+    expect(info).toHaveTextContent("1920×1080 · 25 fps · H264");
+    expect(info).toHaveTextContent("By alice");
+    expect(info).toHaveTextContent("Analytics: FireSmoke");
+    expect(info).toHaveTextContent("No streams");
+    expect(info.className).toContain("group-hover:opacity-100");
+  });
+
+  it("has no stream start/stop: a video's streams link to the Streams page", async () => {
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => {
+      const path = String(url).split("?")[0];
+      const body = path === "/api/streams"
+        ? [{ id: 5, name: "gate-1", status: "RUNNING", desired_state: "RUNNING", video_id: 2, slot_id: null, runtime: { viewer_count: 0 } }]
+        : path === "/api/analytics" ? tree : [];
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+    render(
+      <ToastProvider><MemoryRouter><RigDataProvider user={admin} config={config}><UploadQueueProvider onUploaded={() => {}}>
+        <VideoLibrary videos={[vid(2, "gate.mp4", { streams_using: 1 })]} loading={false} user={admin} onChanged={() => {}} />
+      </UploadQueueProvider></RigDataProvider></MemoryRouter></ToastProvider>,
+    );
+    const link = await screen.findByTestId("video-streams");
+    expect(link).toHaveAttribute("href", "/streams?q=gate.mp4");
+    expect(link).toHaveTextContent("1/1 streams live");
+    expect(screen.queryByRole("button", { name: /Start all|Stop all/ })).toBeNull();
   });
 });
