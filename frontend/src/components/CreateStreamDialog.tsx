@@ -217,13 +217,17 @@ const LEAD_KEYS = new Set(["lead_in_mode", "lead_in_s", "hold_max_s", "clear_hol
 /** How many streams (simulated cameras) one "New stream" can make at once. */
 export const STREAM_COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64];
 
-/** `count` free names `base_1`, `base_2`, … (skipping names already in use); just `base` for one stream. */
-export function seriesNames(base: string, count: number, existing: string[]): string[] {
-  if (count <= 1) return [base];
+/**
+ * `count` free names `base_1`, `base_2`, … (skipping names already in use); just `base` for one stream.
+ * `numbered` (analytics cards): always numbered, `base-1`, `base-2`, … as analytics streams have always been named.
+ */
+export function seriesNames(base: string, count: number, existing: string[], numbered = false): string[] {
+  if (count <= 1 && !numbered) return [base];
+  const sep = numbered ? "-" : "_";
   const taken = new Set(existing.map((e) => e.toLowerCase()));
   const out: string[] = [];
   for (let i = 1; out.length < count && i < 100000; i++) {
-    const n = `${base}_${i}`;
+    const n = `${base}${sep}${i}`;
     if (!taken.has(n.toLowerCase())) out.push(n);
   }
   return out;
@@ -261,7 +265,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
   const [videoId, setVideoId] = useState<number | null>(edit?.video_id ?? template?.videoId ?? initialVideoId ?? ready[0]?.id ?? null);
   const video = ready.find((v) => v.id === videoId) ?? null;
   const liveVideo = rigVideos?.find((v) => v.id === videoId) ?? null; // fresh analytics tags after tagging
-  const [name, setName] = useState(() => edit ? edit.name : slot ? suggestName(slot.prefix, existing)
+  const [name, setName] = useState(() => edit ? edit.name : slot ? slot.prefix
     : template?.name ? suggestName(template.name, existing)
     : video ? suggestName(video.filename, existing) : "");
   const [nameTouched, setNameTouched] = useState(!!template?.name || !!edit || !!slot);
@@ -300,13 +304,15 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
 
   const st = parseTime(start);
   const en = parseTime(end);
-  const names = useMemo(() => seriesNames(name, count, existing), [name, count, existing]);
+  const names = useMemo(() => seriesNames(name, count, existing, !!slot), [name, count, existing, slot]);
+  // "Start now" (on by default): off creates the streams stopped, to start later
+  const [startNow, setStartNow] = useState(true);
   const nameError = (edit && editLive && name !== edit.name) ? "Stop the stream before renaming it (its RTSP URL changes)."
     : names.map((n) => validateName(n, config.stream_name_pattern, config.reserved_names, existing)).find(Boolean) ?? null;
   // starting more streams than the server's limit allows: the extra ones would be refused
   const cap = system?.streams;
   const free = cap ? Math.max(0, cap.max_active - cap.desired_running) : null;
-  const wanted = many ? many.length : edit ? 0 : count;
+  const wanted = many ? many.length : edit ? 0 : startNow ? count : 0; // streams created stopped take no capacity
   const countError = wanted > 0 && free !== null && wanted > free
     ? `The server can run ${free} more stream${free === 1 ? "" : "s"} now (limit ${cap!.max_active}). ${many ? "Stop some first, or start these one by one." : "Pick fewer, or stop some first."}`
     : null;
@@ -446,7 +452,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     try {
       for (const [i, n] of names.entries()) {
         if (names.length > 1) setProgress(`Creating ${i + 1} of ${names.length}…`);
-        made.push(await api.create({ ...body, name: n, start_now: true, ...leadInBody(lead), ...(slot ? { slot_id: slot.id } : {}) }));
+        made.push(await api.create({ ...body, name: n, start_now: startNow, ...leadInBody(lead), ...(slot ? { slot_id: slot.id } : {}) }));
       }
       setCreated(made);
       onCreated();
@@ -465,7 +471,8 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     return (
       <Modal title={created.length === 1 ? "Stream created" : `${created.length} streams created`} onClose={onClose}>
         <p className="text-sm text-fg">
-          {created.length === 1 ? <><b>{created[0].name}</b> is starting.</> : <>They are starting, one every 2 seconds.</>}{" "}
+          {!startNow ? <>{created.length === 1 ? <b>{created[0].name}</b> : "They"} {created.length === 1 ? "is" : "are"} created, not started: start {created.length === 1 ? "it" : "them"} on the Streams page when needed.</>
+            : created.length === 1 ? <><b>{created[0].name}</b> is starting.</> : <>They are starting, one every 2 seconds.</>}{" "}
           Paste {created.length === 1 ? "this URL" : "these URLs"} into the Video Analytics portal as the camera's RTSP URL:
         </p>
         <div className="mt-3 max-h-64 space-y-1 overflow-y-auto rounded-md bg-slate-950 px-3 py-2 font-mono text-sm text-emerald-300">
@@ -520,7 +527,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
                     : many ? { tone: "ok", text: changed ? `Applies the changes to all ${many.length}, then starts them` : `Starts all ${many.length} with their own settings` }
                     : edit ? { tone: "ok", text: editLive ? (changed ? "Saving restarts the stream with these settings" : "No changes")
                       : changed ? "Starts with the changed settings" : "Starts with the same settings as before" }
-                      : { tone: "ok", text: `Ready · ${count > 1 ? `${count} streams, ` : ""}starts at once${reencode ? " · re-encoded" : " · sent as it is"}` };
+                      : { tone: "ok", text: `Ready · ${count > 1 ? `${count} streams, ` : ""}${startNow ? "starts at once" : "not started yet"}${reencode ? " · re-encoded" : " · sent as it is"}` };
 
   const setStartAt = (t: number) => setStart(t <= 0 ? "" : formatTime(t, false));
   const setEndAt = (t: number) => setEnd(dur !== null && t >= dur - 0.5 ? "" : formatTime(t, false));
@@ -582,6 +589,11 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
         {status.tone === "ok" ? <CheckIcon className="h-4 w-4 shrink-0" /> : status.tone === "bad" ? <AlertIcon className="h-4 w-4 shrink-0" /> : null}
         <span className="truncate">{status.text}</span>
       </p>
+      {!edit && (
+        <label className="flex cursor-pointer items-center gap-1.5 text-sm" title="Off: the streams are created stopped; start them later on the Streams page">
+          <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} /> Start now
+        </label>
+      )}
       <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
       {edit && !editLive && changed && (
         <button type="button" className="btn-secondary" disabled={!canSubmit} onClick={() => (many ? saveMany(false) : saveEdit(false))}
@@ -591,7 +603,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
         {submitting ? <Spinner /> : <PlayIcon className="h-3.5 w-3.5" />}{" "}
         {many ? (changed ? `Save & start ${many.length}` : `Start ${many.length}`)
           : edit ? (editLive ? "Save & restart" : changed ? "Save & start" : "Start")
-          : count > 1 ? `Create & start ${count}` : <>Create &amp; start</>}
+          : startNow ? (count > 1 ? `Create & start ${count}` : <>Create &amp; start</>) : count > 1 ? `Create ${count}` : "Create"}
       </button>
     </div>
   );
@@ -645,13 +657,13 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
               )}
               <div className="min-w-0">
                 <label className={edit ? "sr-only" : "mb-1 block text-sm font-medium text-fg"} htmlFor="name">
-                  {count > 1 ? "Name prefix" : "Stream name"}</label>
+                  {count > 1 || slot ? "Name prefix" : "Stream name"}</label>
                 <input id="name" className={`input font-mono ${nameError ? "input-error" : ""}`} value={name}
                   aria-invalid={!!nameError} aria-describedby="name-help" disabled={editLive}
                   title={editLive ? "Stop the stream to rename it (its RTSP URL changes)" : undefined}
                   onChange={(e) => { setName(e.target.value); setNameTouched(true); }} autoComplete="off" spellCheck={false} />
                 <p id="name-help" className={`mt-1 text-xs ${nameError ? "text-red-600 dark:text-red-400" : "text-muted"}`} data-testid="name-help">
-                  {nameError ?? (count > 1
+                  {nameError ?? (count > 1 || slot
                     ? <>Names: <span className="font-mono">{names.slice(0, 3).join(", ")}{names.length > 3 ? ` … ${names[names.length - 1]}` : ""}</span></>
                     : <>Becomes the end of the URL: <span className="font-mono">{url}</span></>)}
                 </p>

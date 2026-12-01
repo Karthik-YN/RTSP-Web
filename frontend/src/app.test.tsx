@@ -222,13 +222,15 @@ describe("Insights", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("heading", { name: "New stream · Gate" })).toBeInTheDocument();
     await u.selectOptions(within(dialog).getByLabelText("How many cameras"), "2");
-    expect(within(dialog).getByTestId("name-help")).toHaveTextContent("vehiclealpr_1, vehiclealpr_2");
+    expect(within(dialog).getByLabelText("Name prefix")).toHaveValue("vehiclealpr");
+    expect(within(dialog).getByTestId("name-help")).toHaveTextContent("vehiclealpr-1, vehiclealpr-2"); // analytics naming, as before
     const go = screen.getByRole("button", { name: "Create & start 2" });
     await waitFor(() => expect(go).toBeEnabled());
     await u.click(go);
     expect(await screen.findByText("2 streams created")).toBeInTheDocument();
     const made = writes.filter((w) => w.method === "POST" && w.path === "/api/streams");
-    expect(made.map((w) => [w.body.name, w.body.slot_id, w.body.video_id])).toEqual([["vehiclealpr_1", 9, 1], ["vehiclealpr_2", 9, 1]]);
+    expect(made.map((w) => [w.body.name, w.body.slot_id, w.body.video_id, w.body.start_now]))
+      .toEqual([["vehiclealpr-1", 9, 1, true], ["vehiclealpr-2", 9, 1, true]]);
   });
 
   it("the old Streams tab of an analytics goes to the Streams page, filtered", async () => {
@@ -410,6 +412,22 @@ describe("Streams", () => {
     const made = writes.filter((w) => w.method === "POST" && w.path === "/api/streams");
     expect(made.map((w) => w.body.name)).toEqual(["sim_1", "sim_2", "sim_3", "sim_4"]);
     expect(made.every((w) => w.body.video_id === 2)).toBe(true);
+  });
+
+  it("New stream with Start now off creates the streams stopped (as the old analytics form allowed)", async () => {
+    const u = userEvent.setup();
+    await open("/streams");
+    const tile = await screen.findByRole("group", { name: /^Video old\.mp4/ });
+    await u.click(within(tile).getByRole("button", { name: /Add streams/ }));
+    await screen.findByRole("dialog");
+    const startNow = screen.getByRole("checkbox", { name: "Start now" });
+    expect(startNow).toBeChecked(); // on by default: nothing changes for people who don't touch it
+    await u.click(startNow);
+    const go = screen.getByRole("button", { name: "Create" });
+    await waitFor(() => expect(go).toBeEnabled());
+    await u.click(go);
+    expect(await screen.findByText(/created, not started/)).toBeInTheDocument();
+    expect(writes.find((w) => w.path === "/api/streams")!.body.start_now).toBe(false);
   });
 
   it("Start on a stopped stream opens its settings first, filled in; Start sends them unchanged", async () => {
