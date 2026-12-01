@@ -100,7 +100,8 @@ export function StreamSetControls({ streams, label, size = "xs", showRestart = f
   const startTitle = stopped.length === 0
     ? `Nothing to start: all ${n} stream(s) are already live`
     : tooMany ? `Only ${freeSlots} start slot(s) free (capacity); the rest will be refused`
-    : `Start the ${stopped.length} stopped stream(s)`;
+    : onStart ? `Start the ${stopped.length} stopped stream(s): opens their settings first`
+    : `Start the ${stopped.length} stopped stream(s) at once, each with its own settings (a video's Start all opens the settings form)`;
   const stopTitle = live.length === 0
     ? `Nothing to stop: none of the ${n} stream(s) are live`
     : `Stop the ${live.length} live stream(s)`;

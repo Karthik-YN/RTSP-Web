@@ -11,6 +11,9 @@ import { TagButton } from "./LibraryAnalytics";
 import { FrameAt, Hint, Section, Segmented, SummaryRow, Timeline, useMediaQuery, VideoPicker } from "./FormParts";
 import { AlertIcon, CheckIcon, ChevronIcon, ClockIcon, LoopIcon, PlayIcon } from "./icons";
 
+/** An analytics video card the new streams belong to (they are linked to it and named after its analytics). */
+export interface StreamSlot { id: number; title: string; analyticsName: string; prefix: string }
+
 export interface StreamTemplate {
   videoId: number; name?: string; start?: string; end?: string; mode?: "loop" | "once"; forceTranscode?: boolean;
   clock?: boolean; clockTz?: ClockTz;
@@ -231,7 +234,7 @@ export function seriesNames(base: string, count: number, existing: string[]): st
  * stream has now. A stopped stream starts with the settings shown (changed or not); a live one restarts
  * with them when something that affects the picture changed.
  */
-export function CreateStreamDialog({ videos, streams, config, initialVideoId, template, edit: editOne, group, onClose, onCreated, isAdmin }: {
+export function CreateStreamDialog({ videos, streams, config, initialVideoId, template, edit: editOne, group, slot, onClose, onCreated, isAdmin }: {
   videos: Video[]; streams: Stream[]; config: AppConfig; initialVideoId?: number; template?: StreamTemplate; isAdmin?: boolean;
   /** an existing stream: edit its settings (and start it, if it is stopped) instead of creating one */
   edit?: Stream;
@@ -240,6 +243,8 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
    * is applied to every one of them, the rest keeps each stream's own value; then they all start.
    */
   group?: Stream[];
+  /** new streams for an analytics video card: that card's video only, linked to it */
+  slot?: StreamSlot;
   onClose: () => void; onCreated: () => void;
 }) {
   const many = group && group.length > 1 ? group : null;
@@ -248,16 +253,18 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
   const rigVideos = useRigVideos();
   const system = useSystemMaybe();
   const toast = useToast();
-  const ready = useMemo(() => videos.filter((v) => v.status === "READY" && v.compat_mode !== "reject"), [videos]);
+  const ready = useMemo(() => videos.filter((v) => v.status === "READY" && v.compat_mode !== "reject"
+    && (!slot || v.id === initialVideoId)), [videos, slot, initialVideoId]);
   // names in use (in edit mode, not counting the stream's own name)
   const existing = useMemo(() => (edit ? streams.filter((s) => s.id !== edit.id) : streams).map((s) => s.name), [streams, edit]);
   const editLive = !!edit && ["RUNNING", "STARTING", "RESTARTING", "LEAD_IN", "WAITING_FOR_VIEWER"].includes(edit.status);
   const [videoId, setVideoId] = useState<number | null>(edit?.video_id ?? template?.videoId ?? initialVideoId ?? ready[0]?.id ?? null);
   const video = ready.find((v) => v.id === videoId) ?? null;
   const liveVideo = rigVideos?.find((v) => v.id === videoId) ?? null; // fresh analytics tags after tagging
-  const [name, setName] = useState(() => edit ? edit.name : template?.name ? suggestName(template.name, existing)
+  const [name, setName] = useState(() => edit ? edit.name : slot ? suggestName(slot.prefix, existing)
+    : template?.name ? suggestName(template.name, existing)
     : video ? suggestName(video.filename, existing) : "");
-  const [nameTouched, setNameTouched] = useState(!!template?.name || !!edit);
+  const [nameTouched, setNameTouched] = useState(!!template?.name || !!edit || !!slot);
   const [count, setCount] = useState(1);
   const [start, setStart] = useState(edit ? (edit.start_offset_s > 0 ? formatTime(edit.start_offset_s, true) : "") : template?.start ?? "");
   const [end, setEnd] = useState(edit ? (edit.end_offset_s !== null ? formatTime(edit.end_offset_s, true) : "") : template?.end ?? "");
@@ -439,7 +446,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     try {
       for (const [i, n] of names.entries()) {
         if (names.length > 1) setProgress(`Creating ${i + 1} of ${names.length}…`);
-        made.push(await api.create({ ...body, name: n, start_now: true, ...leadInBody(lead) }));
+        made.push(await api.create({ ...body, name: n, start_now: true, ...leadInBody(lead), ...(slot ? { slot_id: slot.id } : {}) }));
       }
       setCreated(made);
       onCreated();
@@ -482,7 +489,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     );
   }
 
-  const title = many ? `Start ${many.length} streams` : edit ? (editLive ? `Settings · ${edit.name}` : `Start ${edit.name}`) : template ? "Clone stream" : "New stream";
+  const title = many ? `Start ${many.length} streams` : slot ? `New stream · ${slot.title}` : edit ? (editLive ? `Settings · ${edit.name}` : `Start ${edit.name}`) : template ? "Clone stream" : "New stream";
   if (ready.length === 0) {
     return (
       <Modal title={title} onClose={onClose} wide>
@@ -591,7 +598,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
 
   return (
     <Modal title={title} onClose={onClose} size="xl" footer={footer}
-      subtitle={many ? "The first one's settings are shown: what you change applies to all of them, the rest stays as each has it"
+      subtitle={slot ? `For ${slot.analyticsName}: the new streams belong to this video card` : many ? "The first one's settings are shown: what you change applies to all of them, the rest stays as each has it"
         : edit ? (editLive ? "It is live: saving restarts it with these settings (viewers reconnect)"
         : "Its last settings are filled in: change anything, then start") : "Plays a library video on an RTSP URL, like a camera"}>
       <form id={formId} className="grid gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,1fr)_21rem]"

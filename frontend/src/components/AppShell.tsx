@@ -6,7 +6,7 @@ import { HOST_KIND_LABEL, urlHost, useRtspAddress } from "../hooks/useRtspAddres
 import { formatBitrate, formatBytes, formatDuration } from "../lib/format";
 import { useTheme, type ThemePref } from "../lib/theme";
 import { Avatar, ErrorBox, Modal, Spinner, useToast, WarnBox } from "./common";
-import { CreateStreamDialog, type StreamTemplate } from "./CreateStreamDialog";
+import { CreateStreamDialog, type StreamSlot, type StreamTemplate } from "./CreateStreamDialog";
 import type { Stream } from "../types/api";
 import { NamingGuideButton, refreshNaming } from "./Naming";
 import { formatClock, useRigClock } from "../lib/rigClock";
@@ -22,7 +22,7 @@ import {
 const DOCS_URL = "https://docs.v-analytics.in";
 
 // ------------------------------------------------------------------ create-stream launcher
-const CreateCtx = createContext<(videoId?: number, template?: StreamTemplate) => void>(() => {});
+const CreateCtx = createContext<(videoId?: number, template?: StreamTemplate, slot?: StreamSlot) => void>(() => {});
 export const useCreateStream = () => useContext(CreateCtx);
 /** Opens the stream form filled in with an existing stream's settings (start it again, or change a live one). */
 const EditCtx = createContext<(s: Stream | Stream[]) => void>(() => {});
@@ -30,7 +30,7 @@ export const useEditStream = () => useContext(EditCtx);
 
 export function AppShell({ children, onLogout }: { children: ReactNode; onLogout: () => void }) {
   const rig = useRig();
-  const [creating, setCreating] = useState<{ videoId?: number; template?: StreamTemplate; edit?: Stream; group?: Stream[] } | null>(null);
+  const [creating, setCreating] = useState<{ videoId?: number; template?: StreamTemplate; edit?: Stream; group?: Stream[]; slot?: StreamSlot } | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const loc = useLocation();
   useEffect(() => setNavOpen(false), [loc.pathname]);
@@ -38,7 +38,7 @@ export function AppShell({ children, onLogout }: { children: ReactNode; onLogout
   const live = rig.streams?.filter((s) => s.status === "RUNNING").length ?? 0;
   useEffect(() => { document.title = `${live} live · RTSP Studio`; }, [live]);
 
-  const create = useCallback((videoId?: number, template?: StreamTemplate) => setCreating({ videoId, template }), []);
+  const create = useCallback((videoId?: number, template?: StreamTemplate, slot?: StreamSlot) => setCreating({ videoId, template, slot }), []);
   const edit = useCallback((s: Stream | Stream[]) => setCreating(Array.isArray(s) ? { group: s } : { edit: s }), []);
 
   return (
@@ -53,7 +53,7 @@ export function AppShell({ children, onLogout }: { children: ReactNode; onLogout
       </div>
       {creating && rig.streams && (
         <CreateStreamDialog videos={rig.videos ?? []} streams={rig.streams} config={rig.config} isAdmin={rig.user.is_admin}
-          initialVideoId={creating.videoId} template={creating.template} edit={creating.edit} group={creating.group} onClose={() => setCreating(null)}
+          initialVideoId={creating.videoId} template={creating.template} edit={creating.edit} group={creating.group} slot={creating.slot} onClose={() => setCreating(null)}
           onCreated={() => { rig.refreshStreams(); rig.refreshVideos(); }} />
       )}
     </EditCtx.Provider></CreateCtx.Provider>

@@ -144,9 +144,8 @@ describe("Overview (main page)", () => {
 });
 
 describe("AnalyticsPage", () => {
-  it("shows placeholders, their streams and viewers, and suggests the next camera names", async () => {
+  it("shows placeholders, their streams and viewers", async () => {
     mockFetch({ "/api/analytics": tree, "/api/analytics/21": detail, "/api/streams": [stream] });
-    const u = userEvent.setup();
     wrap(<Routes><Route path="/analytics/:id" element={<AnalyticsPage />} /></Routes>, "/analytics/21");
     expect(await screen.findByRole("heading", { name: "PPE" })).toBeInTheDocument();
     expect(screen.getByText("Helmet and vest checks")).toBeInTheDocument();
@@ -163,15 +162,8 @@ describe("AnalyticsPage", () => {
     expect(within(row).getByTitle(/2 edge\/RTSP viewer\(s\) now · peak today 3/)).toBeInTheDocument();
     expect(within(row).getByTitle(/Watching the preview/)).toHaveTextContent("1");
 
-    await u.click(screen.getByRole("button", { name: /^New stream$/ }));
-    const dialog = await screen.findByRole("dialog");
-    const count = within(dialog).getByLabelText("Number of cameras");
-    await u.clear(count);
-    await u.type(count, "3");
-    await waitFor(() => expect(within(dialog).getByText("ppe-4")).toBeInTheDocument());
-    expect(within(dialog).getByText("ppe-2")).toBeInTheDocument(); // ppe-1 is taken
-    expect(within(dialog).queryByText("ppe-1")).not.toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: /Create 3 streams/ })).toBeEnabled();
+    // "New stream" opens the shared stream form (tested in app.test.tsx)
+    expect(screen.getByRole("button", { name: /^New stream$/ })).toBeEnabled();
   });
 });
 

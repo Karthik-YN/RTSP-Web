@@ -92,6 +92,14 @@ function route(method: string, path: string, body: Record<string, unknown> = {})
     if (path === "/api/streams") return { ...stream(nextId++, String(body.name), "RUNNING", null, Number(body.video_id)) };
     return {};
   }
+  if (/^\/api\/streams\/\d+\/history$/.test(path)) return { hours: 24, since: ago(24 * HOUR), segments: [], running_percent: 0, changes: 0 };
+  if (/^\/api\/streams\/\d+\/logs$/.test(path)) return { stream_id: 2, lines: [] };
+  const one = /^\/api\/streams\/(\d+)$/.exec(path);
+  if (one) {
+    const s = streams.find((x) => x.id === Number(one[1]))!;
+    return { ...s, ffmpeg_command: null, ffmpeg_command_text: null, config: {}, video: videos.find((v) => v.id === s.video_id) ?? null,
+      log_tail: [], events: [], warnings: [], lead_in_mode: "none", lead_in_s: 0, hold_max_s: null, created_at: ago(HOUR) };
+  }
   switch (path) {
     case "/api/auth/me": return admin;
     case "/api/config": return config;
@@ -207,6 +215,22 @@ describe("Insights", () => {
     expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", { name: "Insights" })).toHaveAttribute("href", "/");
   });
 
+  it("an analytics card's New stream uses the shared form: how many cameras, linked to that card", async () => {
+    const u = userEvent.setup();
+    await open("/analytics/4");
+    await u.click(await screen.findByRole("button", { name: /^New stream$/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "New stream · Gate" })).toBeInTheDocument();
+    await u.selectOptions(within(dialog).getByLabelText("How many cameras"), "2");
+    expect(within(dialog).getByTestId("name-help")).toHaveTextContent("vehiclealpr_1, vehiclealpr_2");
+    const go = screen.getByRole("button", { name: "Create & start 2" });
+    await waitFor(() => expect(go).toBeEnabled());
+    await u.click(go);
+    expect(await screen.findByText("2 streams created")).toBeInTheDocument();
+    const made = writes.filter((w) => w.method === "POST" && w.path === "/api/streams");
+    expect(made.map((w) => [w.body.name, w.body.slot_id, w.body.video_id])).toEqual([["vehiclealpr_1", 9, 1], ["vehiclealpr_2", 9, 1]]);
+  });
+
   it("the old Streams tab of an analytics goes to the Streams page, filtered", async () => {
     await open("/analytics/4?tab=streams");
     expect(await screen.findByRole("heading", { name: "Streams" })).toBeInTheDocument();
@@ -271,7 +295,38 @@ describe("Library", () => {
     const link = await within(card).findByTestId("video-streams");
     expect(link).toHaveTextContent("1/2 streams live");
     expect(link).toHaveAttribute("href", "/streams?q=ALPR_gate_01.mp4");
-    expect(streamControls()).toEqual([]);
+    // only "Start stream…" (a new stream from a video); nothing that starts, stops or restarts existing ones
+    expect(streamControls().filter((b) => !/^Start stream/.test(b.getAttribute("aria-label") ?? ""))).toEqual([]);
+  });
+
+  it("a video's ⋯ menu has Start stream…: the New stream form opens right here, with that video", async () => {
+    const u = userEvent.setup();
+    await open("/library");
+    const tile = await screen.findByRole("article", { name: /^Video old\.mp4/ });
+    await u.click(within(tile).getByRole("button", { name: "More actions for old.mp4" }));
+    await u.click(screen.getByRole("menuitem", { name: /^Start stream…/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "New stream" })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("How many cameras")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("old.mp4");
+    expect(screen.getByRole("heading", { level: 1, name: "Library" })).toBeInTheDocument(); // still on the Library
+  });
+
+  it("a video with stopped streams offers to start them again, through their settings form", async () => {
+    const u = userEvent.setup();
+    await open("/library");
+    const tile = await screen.findByRole("article", { name: /^Video ALPR_gate_01\.mp4/ });
+    await u.click(within(tile).getByRole("button", { name: "More actions for ALPR_gate_01.mp4" }));
+    await u.click(screen.getByRole("menuitem", { name: "Start its 1 stopped stream…" }));
+    expect(await screen.findByRole("heading", { name: "Start ALPR_2" })).toBeInTheDocument();
+  });
+
+  it("a new video's prompt has Start stream… next to tagging", async () => {
+    const u = userEvent.setup();
+    await open("/library");
+    const fresh = await screen.findByRole("article", { name: /^Video FIRE_yard_01\.mp4/ });
+    await u.click(within(within(fresh).getByTestId("tag-prompt")).getByRole("button", { name: "Start stream from FIRE_yard_01.mp4" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent("FIRE_yard_01.mp4");
   });
 
   it("video tiles have no button to make or start a stream (that is on Streams)", async () => {
@@ -285,6 +340,14 @@ describe("Library", () => {
 
 // ------------------------------------------------------------------ streams
 describe("Streams", () => {
+  it("a stream's own page: Start opens its settings first; Settings… is there too", async () => {
+    const u = userEvent.setup();
+    await open("/streams/2");
+    await u.click(await screen.findByRole("button", { name: /^Start$/ }));
+    expect(await screen.findByRole("heading", { name: "Start ALPR_2" })).toBeInTheDocument();
+    expect(posts).not.toContain("/api/streams/2/start");
+  });
+
   it("shows one tile per video, with all of that video's streams and Start / Stop / Restart all for them", async () => {
     await open("/streams");
     const tile = await screen.findByRole("group", { name: /^Video ALPR_gate_01\.mp4, 1 of 2 streams live/ });

@@ -10,7 +10,8 @@ import { LivePlayer } from "../components/LivePlayer";
 import { canControl, FrameHealthChip, queueText, useStreamActions } from "../components/StreamsTable";
 import { frameHealth, readersTitle } from "../lib/edge";
 import { describeLeadIn, GoButton, leadInBody, LeadInFields, leadText, type LeadInValue } from "../components/LeadIn";
-import { ChevronLeftIcon, ImageIcon, LockIcon, PlayIcon, RestartIcon, StopIcon, TrashIcon } from "../components/icons";
+import { ChevronLeftIcon, EditIcon, ImageIcon, LockIcon, PlayIcon, RestartIcon, StopIcon, TrashIcon } from "../components/icons";
+import { useEditStream } from "../components/AppShell";
 import { useRtspAddress } from "../hooks/useRtspAddress";
 
 type Tab = "overview" | "logs" | "viewers" | "history";
@@ -23,6 +24,7 @@ export function StreamPage() {
   const navigate = useNavigate();
   const { data: s, error, refresh } = usePolling(() => api.stream(sid), 2000, [sid]);
   const { request, busy, dialog } = useStreamActions(() => { refresh(); rig.refreshStreams(); });
+  const editStream = useEditStream();
   const [tab, setTab] = useState<Tab>("overview");
   const [snap, setSnap] = useState<string | null>(null);
   const [snapLoading, setSnapLoading] = useState(false);
@@ -65,7 +67,10 @@ export function StreamPage() {
             <div className="flex flex-wrap gap-2">
               {live
                 ? <button className="btn-secondary" disabled={busy[s.id]} onClick={() => request(s, "stop")}><StopIcon /> Stop</button>
-                : <button className="btn-primary" disabled={busy[s.id]} onClick={() => request(s, "start")}><PlayIcon /> Start</button>}
+                : <button className="btn-primary" disabled={busy[s.id]} onClick={() => editStream(s)}
+                  title="Opens its settings (video, start / end, loop, output) first"><PlayIcon /> Start</button>}
+              <button className="btn-secondary" disabled={busy[s.id]} onClick={() => editStream(s)}
+                title={live ? "Change its settings: it restarts with them" : "Change its settings, with or without starting it"}><EditIcon /> Settings…</button>
               <button className="btn-secondary" disabled={busy[s.id]} onClick={() => request(s, "restart")}><RestartIcon /> Restart</button>
               <button className="btn-secondary text-red-600 dark:text-red-400" disabled={busy[s.id]} onClick={() => request(s, "delete")}><TrashIcon /> Delete</button>
             </div>

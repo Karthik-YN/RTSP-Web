@@ -12,7 +12,8 @@ import { useRig } from "../hooks/useRigData";
 import { isStreamLive } from "./BulkControls";
 import { NameChips, RenameDialog } from "./Naming";
 import { AnalyticsFilterSelect, AssignDialog, TagButton } from "./LibraryAnalytics";
-import { SHAPE_TEXT } from "./CreateStreamDialog";
+import { blockedShape, SHAPE_TEXT } from "./CreateStreamDialog";
+import { useCreateStream, useEditStream } from "./AppShell";
 import { ConfirmDialog, ErrorBox, Modal, MoreMenu, Pill, Skeleton, Spinner, useToast } from "./common";
 import {
   AlertIcon, CameraIcon, CheckIcon, DownloadIcon, FilmIcon, FilterIcon, GridIcon, InfoIcon, MenuIcon, PlayIcon, RefreshIcon,
@@ -557,6 +558,31 @@ function MainAction({ v, canWrite, blocked, job, onFit, onPlay, compact = false 
     aria-label={`Play ${v.filename}`}><PlayIcon /> {label("Play")}</button>;
 }
 
+/**
+ * "Start stream…" from the Library: the New stream form (how many cameras, start / end, loop…) with this video,
+ * opened right here; and, when the video already has stopped streams, the settings form to start them again.
+ */
+function useStartOptions(v: Video, out: OutputConfig | undefined, canWrite: boolean) {
+  const create = useCreateStream();
+  const edit = useEditStream();
+  const { streams } = useRig();
+  if (!canWrite) return null;
+  const blocked = blockedShape(v, out);
+  const usable = v.status === "READY" && v.compat_mode !== "reject";
+  const target = blocked ? v.copy_16x9_id ?? null : v.id;
+  const why = !usable ? "This video cannot be streamed (see Details)"
+    : target === null ? "Streams must be 16:9: make a 16:9 copy first" : null;
+  const stopped = (streams ?? []).filter((s) => s.video_id === v.id && !isStreamLive(s));
+  return {
+    newStream: { label: blocked && target !== null ? "Start stream (16:9 copy)…" : "Start stream…", disabled: !!why,
+      title: why ?? "New stream(s) from this video: how many cameras, start / end, loop, output", run: () => target !== null && create(target) },
+    stopped: stopped.length ? {
+      label: `Start its ${stopped.length} stopped stream${stopped.length === 1 ? "" : "s"}…`,
+      title: stopped.map((s) => s.name).join(", "), run: () => edit(stopped.length === 1 ? stopped[0] : stopped),
+    } : null,
+  };
+}
+
 /** Everything besides the main button: one ⋯ menu instead of a row of icons. */
 function ItemMenu({ v, canWrite, isAdmin, out, job, onAssign, onDelete, onConvert, onPlay, onDetails, onRename }: {
   v: Video; canWrite: boolean; isAdmin: boolean; out?: OutputConfig; job?: Conversion;
@@ -568,7 +594,12 @@ function ItemMenu({ v, canWrite, isAdmin, out, job, onAssign, onDelete, onConver
   const isCopy = / \((h264|720p|720p 16x9|camera|720p camera)\)\.mp4$/.test(v.rel_path);
   // Only servers that report B-frames (b_frames present) make camera-style copies without them.
   const camCopies = v.b_frames !== undefined;
+  const start = useStartOptions(v, out, canWrite);
   const items = [
+    ...(start ? [{ label: start.newStream.label, icon: <CameraIcon className="h-4 w-4" />, onClick: start.newStream.run,
+      disabled: start.newStream.disabled, title: start.newStream.title }] : []),
+    ...(start?.stopped ? [{ label: start.stopped.label, icon: <PlayIcon className="h-4 w-4" />, onClick: start.stopped.run,
+      title: start.stopped.title }] : []),
     { label: "Play in browser", icon: <PlayIcon className="h-4 w-4" />, onClick: onPlay },
     { label: "Details", icon: <InfoIcon className="h-4 w-4" />, onClick: onDetails },
     ...(canWrite && onAssign ? [{ label: "Add to analytics", icon: <TagIcon className="h-4 w-4" />, onClick: () => onAssign(v) }] : []),
@@ -601,6 +632,17 @@ function SelectBox({ v, selected, onToggle, className = "" }: { v: Video; select
   return (
     <input type="checkbox" className={`h-5 w-5 shrink-0 cursor-pointer accent-blue-600 ${className}`} checked={!!selected}
       onChange={() => onToggle(v)} onClick={(e) => e.stopPropagation()} aria-label={`Select ${v.filename}`} />
+  );
+}
+
+/** The new-video prompt's "Start stream…": same as the ⋯ menu item. */
+function NewStreamLink({ v, out }: { v: Video; out?: OutputConfig }) {
+  const start = useStartOptions(v, out, true);
+  if (!start || start.newStream.disabled) return null;
+  return (
+    <button type="button" className="btn-secondary btn-xs" onClick={start.newStream.run} title={start.newStream.title}
+      aria-label={`Start stream from ${v.filename}`}>
+      <CameraIcon className="h-3.5 w-3.5" /> Start stream…</button>
   );
 }
 
@@ -664,6 +706,7 @@ const VideoCard = memo(function VideoCard(p: ItemProps) {
             data-testid="tag-prompt">
             <span className="flex-1">New video: {canWrite ? "add it to its analytics." : "not in any analytics yet."}</span>
             {canWrite && <TagButton videoIds={[v.id]} />}
+            {canWrite && <NewStreamLink v={v} out={out} />}
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-1">
