@@ -187,13 +187,21 @@ describe("Insights", () => {
     expect(screen.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("an analytics page shows its streams read-only, with a link to manage them", async () => {
+  it("an analytics page's video card has Start all / Stop all / Restart all for its streams, the rest on Streams", async () => {
+    const u = userEvent.setup();
     await open("/analytics/4");
     expect(await screen.findByRole("heading", { level: 1, name: /VehicleALPR/ })).toBeInTheDocument();
     expect(await screen.findByRole("link", { name: "ALPR_1" })).toHaveAttribute("href", "/streams/1");
     expect(screen.getByRole("link", { name: /Manage streams/ })).toHaveAttribute("href", "/streams?analytics=4");
     expect(screen.getByRole("link", { name: /Manage on Streams/ })).toHaveAttribute("href", "/streams?analytics=4");
-    expect(streamControls()).toEqual([]);
+    // only the card-wide buttons; no per-stream Start / Stop / Restart here
+    expect(streamControls().map((b) => b.getAttribute("aria-label")))
+      .toEqual(["Start all streams of Gate", "Stop all streams of Gate", "Restart all streams of Gate"]);
+    await u.click(screen.getByRole("button", { name: "Stop all streams of Gate" }));
+    await waitFor(() => expect(writes).toContainEqual({ method: "POST", path: "/api/streams/bulk", body: { stream_ids: [1], action: "stop" } }));
+    // Start all opens the settings form for the stopped one (ALPR_2)
+    await u.click(screen.getByRole("button", { name: "Start all streams of Gate" }));
+    expect(await screen.findByRole("heading", { name: "Start ALPR_2" })).toBeInTheDocument();
     expect(screen.queryByTitle("Delete stream")).toBeNull();
     // the breadcrumb leads back to Insights
     expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", { name: "Insights" })).toHaveAttribute("href", "/");

@@ -11,7 +11,9 @@ import {
 } from "../components/common";
 import { isVideoFile, useUploads } from "../components/UploadQueue";
 import { codeTone } from "../components/Naming";
-import { queueText } from "../components/StreamsTable";
+import { canControl, queueText } from "../components/StreamsTable";
+import { StreamSetControls } from "../components/BulkControls";
+import { useEditStream } from "../components/AppShell";
 import { GoButton, leadInBody, LeadInFields, leadText, type LeadInValue } from "../components/LeadIn";
 import { videoProblems } from "../lib/libraryFilters";
 import { blockedShape, ClipperButton, ClockField, FastStartNotice, OutputSizeField, outputPlan, SHAPE_TEXT } from "../components/CreateStreamDialog";
@@ -245,7 +247,15 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
 }) {
   const toast = useToast();
   const { enqueue } = useUploads();
-  const { config } = useRig();
+  const { config, streams: allStreams, user } = useRig();
+  const editStreams = useEditStream();
+  // the same streams from the app-wide list (fresher, and what Start all / Stop all act on)
+  const slotStreams = useMemo(() => {
+    const ids = new Set(slot.streams.map((s) => s.id));
+    const fresh = (allStreams ?? []).filter((s) => ids.has(s.id));
+    return fresh.length === ids.size ? fresh : slot.streams;
+  }, [slot.streams, allStreams]);
+  const controllable = slotStreams.filter((s) => canControl(s, user));
   const fileInput = useRef<HTMLInputElement>(null);
   const [dialog, setDialog] = useState<null | "edit" | "pick" | "run" | "remove">(null);
   const [uploading, setUploading] = useState<string | null>(null);
@@ -352,8 +362,14 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
                 {slot.streams.length} stream{slot.streams.length === 1 ? "" : "s"}
               </span>
               <Link to={`/streams?analytics=${slot.analytics_id}`} className="ml-auto text-xs text-brand hover:underline"
-                title="Start, stop or restart them on the Streams page">Manage on Streams →</Link>
+                title="Each stream's own Start / Stop / Restart and settings are on the Streams page">Manage on Streams →</Link>
             </div>
+            {canWrite && controllable.length > 0 && (
+              <div data-testid="slot-controls">
+                <StreamSetControls streams={controllable} allLabels showRestart of={slot.title} label={`the streams of ${slot.title}`}
+                  onStart={(stopped) => editStreams(stopped.length === 1 ? stopped[0] : stopped)} />
+              </div>
+            )}
             <ul className="divide-y divide-line rounded-lg border border-line">
               {slot.streams.map((s) => <StreamRow key={s.id} s={s} canWrite={canWrite} onChanged={onChanged} />)}
             </ul>
