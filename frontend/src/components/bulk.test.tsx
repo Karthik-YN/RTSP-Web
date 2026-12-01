@@ -104,7 +104,7 @@ describe("Streams page layout", () => {
     const none = screen.getByRole("region", { name: "Streams of Not in any analytics" });
     expect(alpr.compareDocumentPosition(none) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(alpr).getByText("ALPR")).toBeInTheDocument();
-    expect(within(alpr).getByText("live of 2", { exact: false })).toBeInTheDocument();
+    expect(within(alpr).getAllByText("live of 2", { exact: false }).length).toBeGreaterThan(0);
     expect(within(alpr).getAllByRole("article")).toHaveLength(2);
     // section start/stop acts on that section only
     await u.click(within(alpr).getByRole("button", { name: "Start all" }));
@@ -114,7 +114,7 @@ describe("Streams page layout", () => {
     expect(within(none).getAllByRole("article")).toHaveLength(1);
   });
 
-  it("switches to a table and remembers it; rare actions live in the ⋯ menu", async () => {
+  it("switches to a table and remembers it; Start, Stop and Restart are buttons, the rest in the ⋯ menu", async () => {
     const u = userEvent.setup();
     const { unmount } = showPage([looseOne, ...inAlpr]);
     await screen.findByRole("region", { name: "Streams of VehicleALPR" });
@@ -124,12 +124,14 @@ describe("Streams page layout", () => {
     unmount();
     showPage([looseOne, ...inAlpr]);
     await waitFor(() => expect(screen.getAllByRole("table")).toHaveLength(2)); // remembered
-    // Stop is one click; Restart / Clone / Delete are in the menu
+    // Start, Stop and Restart are always there (Start disabled while live); Clone / Delete are in the menu
     const row = screen.getByRole("row", { name: /Stream alpr-1, RUNNING/ });
-    expect(within(row).getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Stop alpr-1" })).toBeEnabled();
+    expect(within(row).getByRole("button", { name: "Start (alpr-1 is already live)" })).toBeDisabled();
+    expect(within(row).getByRole("button", { name: "Restart alpr-1" })).toBeEnabled();
     expect(within(row).queryByRole("button", { name: "Delete" })).toBeNull();
     await u.click(within(row).getByRole("button", { name: "More actions for alpr-1" }));
-    expect(screen.getByRole("menuitem", { name: /Restart/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Restart/ })).toBeNull();
     expect(screen.getByRole("menuitem", { name: /Delete/ })).toBeInTheDocument();
     await u.click(screen.getByRole("menuitem", { name: /Delete/ }));
     expect(await screen.findByRole("dialog")).toHaveTextContent("Delete alpr-1?");

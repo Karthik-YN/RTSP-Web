@@ -47,7 +47,7 @@ def video_out(v: Video, streams_using: int = 0, converter=None, copies: dict[str
         compat_mode=v.compat_mode,
         compat_reasons=v.compat_reasons or [], compat_warnings=v.compat_warnings or [],
         thumbnail_url=f"/api/videos/{v.id}/thumbnail?h={v.quick_hash[:8]}" if v.thumbnail else None,
-        streams_using=streams_using, updated_at=v.updated_at, last_seen_at=v.last_seen_at,
+        streams_using=streams_using, created_at=v.created_at, updated_at=v.updated_at, last_seen_at=v.last_seen_at,
         browser_playable=playable, browser_note=note, convert_reasons=convert_reasons(v),
         converting=job.view() if job else None,
         **video_shape(v), copy_720p_id=(copies or {}).get(target_rel(v.rel_path, "720p")),

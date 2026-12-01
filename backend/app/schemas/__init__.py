@@ -92,6 +92,7 @@ class VideoOut(BaseModel):
     uploaded_from: str | None = None  # client IP
     uploaded_device: str | None = None  # e.g. "Windows · Chrome"
     analytics: list[dict] = []  # analytics this video is in: {id, name, slot_id}
+    created_at: datetime | None = None  # when the library first saw the file (upload or copied onto the server)
     # naming convention (services/naming.py): parts of a conforming name, else None
     name_parts: dict | None = None
     original_name: str | None = None

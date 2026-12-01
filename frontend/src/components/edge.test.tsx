@@ -7,7 +7,6 @@ import { StreamsTable } from "./StreamsTable";
 import { useConversionSummary } from "./AppShell";
 import { UploadQueueProvider } from "./UploadQueue";
 import { VideoLibrary } from "./VideoLibrary";
-import { OverviewPage } from "../pages/OverviewPage";
 import {
   buildEdgeCsv, conversionSummary, csvField, edgeCsvFilename, frameHealth, keyframeHint, readerLines, stripPort,
 } from "../lib/edge";
@@ -241,7 +240,7 @@ describe("library keyframe hint", () => {
       analytics: [], updated_at: "2026-11-01T00:00:00Z" } as unknown as Video;
     wrap(<VideoLibrary videos={[{ ...base, id: 1, rel_path: "slow.mp4", filename: "slow.mp4", keyframe_interval_s: 4.16 },
       { ...base, id: 2, rel_path: "ok.mp4", filename: "ok.mp4", keyframe_interval_s: 2 }]}
-      loading={false} user={admin} onChanged={() => {}} onCreateStream={() => {}} />);
+      loading={false} user={admin} onChanged={() => {}} />);
     const chips = await screen.findAllByTestId("problem-chip");
     expect(chips).toHaveLength(1);
     expect(chips[0]).toHaveTextContent("Keyframe every 4.2 s");
@@ -262,9 +261,10 @@ describe("export for edge", () => {
     let saved = "";
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved = this.download; });
     const u = userEvent.setup();
-    wrap(<OverviewPage />);
-    const tile = await screen.findByRole("article", { name: "Analytics VehicleALPR" });
-    await u.click(await within(tile).findByRole("button", { name: "More for VehicleALPR" }));
+    // the menu sits on the analytics' section of the Streams page
+    wrap(<StreamsTable streams={[mkStream({ slot_id: 9, name: "alpr-1" })]} user={admin} onSelect={() => {}} onChanged={() => {}} mediamtxDown={false} />);
+    const section = await screen.findByRole("region", { name: "Streams of VehicleALPR" });
+    await u.click(await within(section).findByRole("button", { name: "More for VehicleALPR" }));
     await u.click(screen.getByRole("menuitem", { name: /Export VehicleALPR for edge/ }));
     expect(saved).toBe("ALPR-streams.csv");
     const text = await new Promise<string>((res) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.readAsText(blobs[0]); });

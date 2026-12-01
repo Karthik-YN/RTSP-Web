@@ -6,76 +6,79 @@ import { HOST_KIND_LABEL, urlHost, useRtspAddress } from "../hooks/useRtspAddres
 import { formatBitrate, formatBytes, formatDuration } from "../lib/format";
 import { useTheme, type ThemePref } from "../lib/theme";
 import { Avatar, ErrorBox, Modal, Spinner, useToast, WarnBox } from "./common";
-import { CreateStreamDialog, type StreamTemplate } from "./CreateStreamDialog";
+import { CreateStreamDialog, type StreamSlot, type StreamTemplate } from "./CreateStreamDialog";
+import type { Stream } from "../types/api";
 import { NamingGuideButton, refreshNaming } from "./Naming";
 import { formatClock, useRigClock } from "../lib/rigClock";
 import { isProblem } from "./StreamsTable";
+import { isNewUntagged } from "../lib/libraryFilters";
 import { conversionSummary, type ConversionSummary } from "../lib/edge";
 import {
-  CameraIcon, ChevronLeftIcon, FilmIcon, GridIcon, KeyIcon, LogoutIcon, MenuIcon, MonitorIcon, MoonIcon,
-  HomeIcon, PlusIcon, ServerIcon, SunIcon, UsersIcon,
+  ActivityIcon, CameraIcon, ChevronLeftIcon, FilmIcon, KeyIcon, LogoutIcon, MenuIcon, MonitorIcon, MoonIcon,
+  SunIcon, UsersIcon,
 } from "./icons";
 
 /** The Plane docs landing page users come from (Streams / Tickets). */
 const DOCS_URL = "https://docs.v-analytics.in";
 
 // ------------------------------------------------------------------ create-stream launcher
-const CreateCtx = createContext<(videoId?: number, template?: StreamTemplate) => void>(() => {});
+const CreateCtx = createContext<(videoId?: number, template?: StreamTemplate, slot?: StreamSlot) => void>(() => {});
 export const useCreateStream = () => useContext(CreateCtx);
+/** Opens the stream form filled in with an existing stream's settings (start it again, or change a live one). */
+const EditCtx = createContext<(s: Stream | Stream[]) => void>(() => {});
+export const useEditStream = () => useContext(EditCtx);
 
 export function AppShell({ children, onLogout }: { children: ReactNode; onLogout: () => void }) {
   const rig = useRig();
-  const [creating, setCreating] = useState<{ videoId?: number; template?: StreamTemplate } | null>(null);
+  const [creating, setCreating] = useState<{ videoId?: number; template?: StreamTemplate; edit?: Stream; group?: Stream[]; slot?: StreamSlot } | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const loc = useLocation();
   useEffect(() => setNavOpen(false), [loc.pathname]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (el.closest("input, textarea, select, [role=dialog]") || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "n" && rig.user.can_write) { e.preventDefault(); setCreating({}); }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [rig.user.can_write]);
-
   const live = rig.streams?.filter((s) => s.status === "RUNNING").length ?? 0;
   useEffect(() => { document.title = `${live} live · RTSP Studio`; }, [live]);
 
-  const create = useCallback((videoId?: number, template?: StreamTemplate) => setCreating({ videoId, template }), []);
+  const create = useCallback((videoId?: number, template?: StreamTemplate, slot?: StreamSlot) => setCreating({ videoId, template, slot }), []);
+  const edit = useCallback((s: Stream | Stream[]) => setCreating(Array.isArray(s) ? { group: s } : { edit: s }), []);
 
   return (
-    <CreateCtx.Provider value={create}>
+    <CreateCtx.Provider value={create}><EditCtx.Provider value={edit}>
       <div className="flex min-h-screen">
         <Sidebar open={navOpen} onClose={() => setNavOpen(false)} />
         <div className="flex min-w-0 flex-1 flex-col">
-          <TopBar onMenu={() => setNavOpen(true)} onCreate={() => setCreating({})} onLogout={onLogout} />
+          <TopBar onMenu={() => setNavOpen(true)} onLogout={onLogout} />
           <Banners />
           <main className="mx-auto w-full max-w-[100rem] flex-1 px-4 pb-10 pt-4 sm:px-6">{children}</main>
         </div>
       </div>
       {creating && rig.streams && (
         <CreateStreamDialog videos={rig.videos ?? []} streams={rig.streams} config={rig.config} isAdmin={rig.user.is_admin}
-          initialVideoId={creating.videoId} template={creating.template} onClose={() => setCreating(null)}
+          initialVideoId={creating.videoId} template={creating.template} edit={creating.edit} group={creating.group} slot={creating.slot} onClose={() => setCreating(null)}
           onCreated={() => { rig.refreshStreams(); rig.refreshVideos(); }} />
       )}
-    </CreateCtx.Provider>
+    </EditCtx.Provider></CreateCtx.Provider>
   );
 }
 
 // ------------------------------------------------------------------ sidebar
+/**
+ * Three sections, each with its own job: Insights (overview, health, events, settings: read-only),
+ * Library (videos: upload, tag, play), Streams (create, start, stop, restart).
+ */
 function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { user, streams, videos, config } = useRig();
+  const { streams, videos, config } = useRig();
+  const loc = useLocation();
   const problems = streams?.filter(isProblem).length ?? 0;
-  const items: { to: string; label: string; icon: ReactNode; badge?: ReactNode }[] = [
-    { to: "/", label: "Overview", icon: <HomeIcon /> },
-    { to: "/streams", label: "Streams", icon: <GridIcon />,
-      badge: problems ? <Badge tone="bad">{problems}</Badge> : streams ? <Badge>{streams.length}</Badge> : null },
-    { to: "/library", label: "Library", icon: <FilmIcon />, badge: videos ? <Badge>{videos.length}</Badge> : null },
-    { to: "/system", label: "System", icon: <ServerIcon /> },
+  const untagged = videos?.filter((v) => isNewUntagged(v)).length ?? 0;
+  const insightsActive = loc.pathname === "/" || loc.pathname.startsWith("/analytics/") || loc.pathname === "/clock";
+  const items: { to: string; label: string; icon: ReactNode; badge?: ReactNode; active?: boolean; hint: string }[] = [
+    { to: "/", label: "Insights", icon: <ActivityIcon />, active: insightsActive, hint: "Overview, system health, events, settings" },
+    { to: "/library", label: "Library", icon: <FilmIcon />, hint: "Every video, with its snapshot",
+      badge: untagged ? <Badge tone="new" title={`${untagged} new video(s) not in any analytics yet`}>{untagged} new</Badge>
+        : videos ? <Badge>{videos.length}</Badge> : null },
+    { to: "/streams", label: "Streams", icon: <CameraIcon />, hint: "Start, stop and restart streams",
+      badge: problems ? <Badge tone="bad" title={`${problems} stream(s) need attention`}>{problems}</Badge> : streams ? <Badge>{streams.length}</Badge> : null },
   ];
-  if (user.is_admin && user.auth_enabled) items.push({ to: "/users", label: "Users", icon: <UsersIcon /> });
   return (
     <>
       {open && <div className="fixed inset-0 z-30 bg-slate-950/50 lg:hidden" onClick={onClose} />}
@@ -91,8 +94,8 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
         </div>
         <nav className="space-y-0.5 px-2" aria-label="Main">
           {items.map((it) => (
-            <NavLink key={it.to} to={it.to} end={it.to === "/"}
-              className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${isActive
+            <NavLink key={it.to} to={it.to} end={it.to === "/"} title={it.hint}
+              className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${(it.active ?? isActive)
                 ? "bg-brand-soft text-brand" : "text-muted hover:bg-surface-2 hover:text-fg"}`}>
               {it.icon}<span className="flex-1">{it.label}</span>{it.badge}
             </NavLink>
@@ -142,7 +145,7 @@ export function RtspAddressPicker({ port }: { port: number }) {
   );
 }
 
-/** New analytics (name, category, optional WHAT code for video names); opened from the Overview page. */
+/** New analytics (name, category, optional WHAT code for video names); opened from the Insights overview. */
 export function NewAnalyticsDialog({ categories, onClose, onCreated }: {
   categories: { id: number; name: string }[]; onClose: () => void; onCreated: () => void;
 }) {
@@ -205,16 +208,17 @@ export function NewAnalyticsDialog({ categories, onClose, onCreated }: {
   );
 }
 
-function Badge({ children, tone }: { children: ReactNode; tone?: "bad" }) {
+function Badge({ children, tone, title }: { children: ReactNode; tone?: "bad" | "new"; title?: string }) {
+  const cls = tone === "bad" ? "bg-red-500 text-white" : tone === "new" ? "bg-amber-500 text-white" : "bg-surface-2 text-muted";
   return (
-    <span className={`rounded-full px-1.5 text-[11px] font-semibold ${tone === "bad" ? "bg-red-500 text-white" : "bg-surface-2 text-muted"}`}>
+    <span className={`whitespace-nowrap rounded-full px-1.5 text-[11px] font-semibold ${cls}`} title={title}>
       {children}
     </span>
   );
 }
 
 // ------------------------------------------------------------------ top bar
-function TopBar({ onMenu, onCreate, onLogout }: { onMenu: () => void; onCreate: () => void; onLogout: () => void }) {
+function TopBar({ onMenu, onLogout }: { onMenu: () => void; onLogout: () => void }) {
   // publish the header's height as --header-h, so sticky bars below it sit flush at any width
   const headerRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -226,7 +230,6 @@ function TopBar({ onMenu, onCreate, onLogout }: { onMenu: () => void; onCreate: 
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const { user } = useRig();
   return (
     <header ref={headerRef} className="sticky top-0 z-20 border-b border-line bg-surface/85 backdrop-blur">
       <div className="mx-auto flex max-w-[100rem] items-center gap-3 px-4 py-2.5 sm:px-6">
@@ -239,12 +242,6 @@ function TopBar({ onMenu, onCreate, onLogout }: { onMenu: () => void; onCreate: 
           <ConversionChip />
           <RigClockChip />
           <NamingGuideButton />
-          {user.can_write && (
-            <button className="btn-primary whitespace-nowrap" onClick={onCreate} title="New stream (N)">
-              <PlusIcon /> <span className="hidden sm:inline">New stream</span>
-              <span className="kbd hidden border-white/30 bg-white/15 text-white sm:inline">N</span>
-            </button>
-          )}
           <UserMenu onLogout={onLogout} />
         </div>
       </div>
@@ -454,6 +451,11 @@ function UserMenu({ onLogout }: { onLogout: () => void }) {
           </div>
           {user.auth_enabled && (
             <>
+              {user.is_admin && (
+                <Link to="/users" className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left hover:bg-surface-2" onClick={() => setOpen(false)}>
+                  <UsersIcon /> Users
+                </Link>
+              )}
               <button className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left hover:bg-surface-2" onClick={() => { setPw(true); setOpen(false); }}>
                 <KeyIcon /> Change password
               </button>

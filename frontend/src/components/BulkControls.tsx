@@ -80,8 +80,12 @@ export function useBulkRun(onDone?: () => void) {
  * buttons of a tile do not move around as its streams come up. Everything else is the same:
  * the same confirm step before readers are cut off, the same capacity warning.
  */
-export function StreamSetControls({ streams, label, size = "xs", showRestart = false, allLabels = false, extra }: {
+export function StreamSetControls({ streams, label, size = "xs", showRestart = false, allLabels = false, extra, of, onStart }: {
   streams: Stream[]; label: string; size?: "xs" | "sm"; showRestart?: boolean; allLabels?: boolean; extra?: ReactNode;
+  /** what the set is (a video's name): buttons are then announced "Start all streams of <of>" */
+  of?: string;
+  /** Start all opens this (a settings form for the stopped streams) instead of starting them at once */
+  onStart?: (stopped: Stream[]) => void;
 }) {
   const { user } = useRig();
   const { run, working, dialog, freeSlots } = useBulkRun();
@@ -96,7 +100,8 @@ export function StreamSetControls({ streams, label, size = "xs", showRestart = f
   const startTitle = stopped.length === 0
     ? `Nothing to start: all ${n} stream(s) are already live`
     : tooMany ? `Only ${freeSlots} start slot(s) free (capacity); the rest will be refused`
-    : `Start the ${stopped.length} stopped stream(s)`;
+    : onStart ? `Start the ${stopped.length} stopped stream(s): opens their settings first`
+    : `Start the ${stopped.length} stopped stream(s) at once, each with its own settings (a video's Start all opens the settings form)`;
   const stopTitle = live.length === 0
     ? `Nothing to stop: none of the ${n} stream(s) are live`
     : `Stop the ${live.length} live stream(s)`;
@@ -106,16 +111,18 @@ export function StreamSetControls({ streams, label, size = "xs", showRestart = f
   return (
     <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
       {(allLabels || stopped.length > 0) && <button className={btn} disabled={!!working || stopped.length === 0}
-        title={startTitle}
-        onClick={() => run("start", stopped, `Start ${label}`)}>
+        title={startTitle} aria-label={of ? `Start all streams of ${of}` : undefined}
+        onClick={() => (onStart ? onStart(stopped) : run("start", stopped, `Start ${label}`))}>
         {working === "start" ? <Spinner /> : <PlayIcon className={`${ic} text-emerald-700`} />} {allLabels ? "Start all" : `Start ${stopped.length}`}
       </button>}
       {(allLabels || live.length > 0) && <button className={btn} disabled={!!working || live.length === 0} title={stopTitle}
+        aria-label={of ? `Stop all streams of ${of}` : undefined}
         onClick={() => run("stop", live, `Stop ${label}`)}>
         {working === "stop" ? <Spinner /> : <StopIcon className={`${ic} text-red-600`} />} {allLabels ? "Stop all" : `Stop ${live.length}`}
       </button>}
       {showRestart && (allLabels || live.length > 0) && (
         <button className={btn} disabled={!!working || live.length === 0} title={restartTitle}
+          aria-label={of ? `Restart all streams of ${of}` : undefined}
           onClick={() => run("restart", live, `Restart ${label}`)}>
           {working === "restart" ? <Spinner /> : <RestartIcon className={ic} />} {allLabels ? "Restart all" : "Restart"}
         </button>

@@ -1,24 +1,24 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { usePolling } from "../hooks/usePolling";
 import { useRig } from "../hooks/useRigData";
 import { useRtspAddress } from "../hooks/useRtspAddress";
-import { formatBytes, formatDuration, formatTime, parseTime } from "../lib/format";
+import { formatBytes, formatDuration } from "../lib/format";
 import { api, ApiError } from "../services/api";
-import type { AnalyticsDetail, AnalyticsSlot, ClockTz, RunResult, Stream, Video } from "../types/api";
+import type { AnalyticsDetail, AnalyticsSlot, Stream, Video } from "../types/api";
 import {
-  ConfirmDialog, CopyButton, ErrorBox, Modal, MoreMenu, Pill, Skeleton, Spinner, StatusBadge, WarnBox, copyText, useToast,
+  ConfirmDialog, ErrorBox, Modal, MoreMenu, Pill, Skeleton, Spinner, StatusBadge, copyText, useToast,
 } from "../components/common";
 import { isVideoFile, useUploads } from "../components/UploadQueue";
 import { codeTone } from "../components/Naming";
-import { queueText, StreamsTable } from "../components/StreamsTable";
+import { canControl, queueText } from "../components/StreamsTable";
 import { StreamSetControls } from "../components/BulkControls";
-import { GoButton, leadInBody, LeadInFields, leadText, type LeadInValue } from "../components/LeadIn";
+import { useCreateStream, useEditStream } from "../components/AppShell";
+import { GoButton, leadText } from "../components/LeadIn";
 import { videoProblems } from "../lib/libraryFilters";
-import { blockedShape, ClipperButton, ClockField, FastStartNotice, OutputSizeField, outputPlan, SHAPE_TEXT } from "../components/CreateStreamDialog";
-import { Section, Segmented, videoChips } from "../components/FormParts";
+import { blockedShape, SHAPE_TEXT } from "../components/CreateStreamDialog";
 import {
-  CameraIcon, ChevronIcon, CopyIcon, DownloadIcon, EditIcon, EyeIcon, FilmIcon, MonitorIcon, PlayIcon, SearchIcon, StopIcon, TrashIcon, UploadIcon,
+  CameraIcon, CopyIcon, DownloadIcon, EditIcon, EyeIcon, FilmIcon, MonitorIcon, SearchIcon, TrashIcon, UploadIcon,
 } from "../components/icons";
 
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || "camera";
@@ -36,13 +36,10 @@ export function AnalyticsPage() {
   const [uploading, setUploading] = useState<string[]>([]);
   const [over, setOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [confirmStop, setConfirmStop] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
   const changed = () => { refresh(); refreshAnalytics(); refreshStreams(); refreshVideos(); };
-  // Videos (the cards, as always) | Streams (this analytics' streams in the full Streams list: select, bulk, table)
-  const [params, setParams] = useSearchParams();
-  const tab: "videos" | "streams" = params.get("tab") === "streams" ? "streams" : "videos";
-  const navigate = useNavigate();
+  // the old "Streams" tab: its streams are started/stopped on the Streams page now
+  const [params] = useSearchParams();
+  const oldStreamsTab = params.get("tab") === "streams";
 
   /** Add library videos to this analytics (each once; repeats are skipped by the server). */
   const addVideos = async (ids: number[], label: string) => {
@@ -77,23 +74,11 @@ export function AnalyticsPage() {
     uploadFiles(Array.from(e.dataTransfer.files));
   };
 
+  if (oldStreamsTab) return <Navigate to={`/streams?analytics=${id}`} replace />;
   if (loading && !data) return <PageSkeleton />;
   if (error && !data) return <ErrorBox>{error.message}</ErrorBox>;
   if (!data) return null;
 
-  const bulk = async (action: "start" | "stop") => {
-    setBusy(action);
-    try {
-      const r = await api.analyticsAction(id, action);
-      toast(r.failed ? "bad" : "ok", `${action === "start" ? "Started" : "Stopped"} ${r.ok} stream(s)` +
-        (r.failed ? `, ${r.failed} failed` : ""));
-      changed();
-    } catch (e) {
-      toast("bad", (e as ApiError).message);
-    } finally {
-      setBusy(null);
-    }
-  };
   const copyAll = async () => {
     try {
       const txt = await api.analyticsUrls(id, "txt", addr.param);
@@ -130,15 +115,10 @@ export function AnalyticsPage() {
           <Link className="btn-secondary" to={`/library?analytics=${data.id}`} title="The library, showing only this analytics' videos">
             <FilmIcon /> In library
           </Link>
-          {user.can_write && data.streams > 0 && (
-            <>
-              <button className="btn-secondary" disabled={!!busy} onClick={() => bulk("start")}>
-                {busy === "start" ? <Spinner /> : <PlayIcon />} Start all
-              </button>
-              <button className="btn-secondary" disabled={!!busy} onClick={() => setConfirmStop(true)}>
-                {busy === "stop" ? <Spinner /> : <StopIcon />} Stop all
-              </button>
-            </>
+          {data.streams > 0 && (
+            <Link className="btn-secondary" to={`/streams?analytics=${data.id}`} title={`Start, stop or restart the streams of ${data.name}`}>
+              <CameraIcon /> Manage streams
+            </Link>
           )}
           {data.streams > 0 && (
             <>
@@ -151,18 +131,7 @@ export function AnalyticsPage() {
         </div>
       </div>
 
-      <div className="flex gap-1 border-b border-line" role="tablist" aria-label={`${data.name} views`}>
-        {([["videos", `Videos (${data.slots.length})`], ["streams", `Streams (${data.streams})`]] as const).map(([k, label]) => (
-          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setParams(k === "videos" ? {} : { tab: k }, { replace: true })}
-            className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${tab === k ? "border-brand text-brand" : "border-transparent text-muted hover:text-fg"}`}>
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {tab === "streams" ? (
-        <AnalyticsStreams slotIds={new Set(data.slots.map((sl) => sl.id))} onOpen={(sid) => navigate(`/streams/${sid}`)} onChanged={changed} />
-      ) : data.slots.length === 0 && uploading.length === 0 ? (
+      {data.slots.length === 0 && uploading.length === 0 ? (
         <div className="card flex flex-col items-center gap-3 px-6 py-12 text-center" data-testid="analytics-empty">
           <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft text-brand"><FilmIcon className="h-6 w-6" /></span>
           <div>
@@ -199,25 +168,8 @@ export function AnalyticsPage() {
           onUpload={() => { setPicking(false); fileInput.current?.click(); }}
           onPick={(v) => { setPicking(false); addVideos([v.id], v.filename); }} />
       )}
-      {confirmStop && (
-        <ConfirmDialog title={`Stop all streams of ${data.name}?`} confirmLabel="Stop all" danger
-          message={<>All {data.streams} stream(s) stop. Edges reading them lose their feed until you start them again
-            (the URLs stay the same).</>}
-          onCancel={() => setConfirmStop(false)} onConfirm={() => { setConfirmStop(false); bulk("stop"); }} />
-      )}
     </div>
   );
-}
-
-/** The streams of one analytics in the full Streams list (cards or table, select all, start/stop, ⋯). */
-function AnalyticsStreams({ slotIds, onOpen, onChanged }: { slotIds: Set<number>; onOpen: (id: number) => void; onChanged: () => void }) {
-  const { streams, user, mediamtx } = useRig();
-  const mine = (streams ?? []).filter((s) => s.slot_id != null && slotIds.has(s.slot_id));
-  if (!mine.length) {
-    return <div className="card p-8 text-center text-sm text-muted">No streams yet. Open the Videos tab and press <b>New stream</b> on a video.</div>;
-  }
-  return <StreamsTable streams={mine} user={user} onSelect={(s) => onOpen(s.id)} onChanged={onChanged}
-    mediamtxDown={mediamtx?.state === "DOWN"} />;
 }
 
 function PageSkeleton() {
@@ -256,7 +208,7 @@ function Header({ data, canWrite, onSaved }: { data: AnalyticsDetail; canWrite: 
   return (
     <div>
       <nav className="text-sm text-muted" aria-label="Breadcrumb">
-        <Link to="/" className="hover:text-brand hover:underline">Overview</Link> › {data.category.name} ›
+        <Link to="/" className="hover:text-brand hover:underline">Insights</Link> › {data.category.name} ›
       </nav>
       <h1 className="flex flex-wrap items-center gap-2 text-2xl font-bold tracking-tight">
         {data.name}
@@ -294,9 +246,18 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
 }) {
   const toast = useToast();
   const { enqueue } = useUploads();
-  const { config } = useRig();
+  const { config, streams: allStreams, user } = useRig();
+  const editStreams = useEditStream();
+  // the same streams from the app-wide list (fresher, and what Start all / Stop all act on)
+  const slotStreams = useMemo(() => {
+    const ids = new Set(slot.streams.map((s) => s.id));
+    const fresh = (allStreams ?? []).filter((s) => ids.has(s.id));
+    return fresh.length === ids.size ? fresh : slot.streams;
+  }, [slot.streams, allStreams]);
+  const controllable = slotStreams.filter((s) => canControl(s, user));
   const fileInput = useRef<HTMLInputElement>(null);
-  const [dialog, setDialog] = useState<null | "edit" | "pick" | "run" | "remove">(null);
+  const [dialog, setDialog] = useState<null | "edit" | "pick" | "remove">(null);
+  const createStream = useCreateStream();
   const [uploading, setUploading] = useState<string | null>(null);
   const [over, setOver] = useState(false);
   const v = slot.video;
@@ -396,15 +357,17 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
         {/* streams */}
         {slot.streams.length > 0 && (
           <>
-            {canWrite && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wide text-subtle">
-                  {slot.streams.length} stream{slot.streams.length === 1 ? "" : "s"}
-                </span>
-                <span className="ml-auto">
-                  <StreamSetControls streams={slot.streams} allLabels
-                    label={`the streams of '${slot.title}'`} />
-                </span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-subtle">
+                {slot.streams.length} stream{slot.streams.length === 1 ? "" : "s"}
+              </span>
+              <Link to={`/streams?analytics=${slot.analytics_id}`} className="ml-auto text-xs text-brand hover:underline"
+                title="Each stream's own Start / Stop / Restart and settings are on the Streams page">Manage on Streams →</Link>
+            </div>
+            {canWrite && controllable.length > 0 && (
+              <div data-testid="slot-controls">
+                <StreamSetControls streams={controllable} allLabels showRestart of={slot.title} label={`the streams of ${slot.title}`}
+                  onStart={(stopped) => editStreams(stopped.length === 1 ? stopped[0] : stopped)} />
               </div>
             )}
             <ul className="divide-y divide-line rounded-lg border border-line">
@@ -433,7 +396,7 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
         ) : (
           <div className="mt-auto pt-1">
             <button className={slot.streams.length ? "btn-secondary btn-xs" : "btn-primary btn-xs"} disabled={v.status !== "READY" || v.compat_mode === "reject"}
-              onClick={() => setDialog("run")} title={slot.streams.length ? "Another RTSP camera from this video" : "Publish this video as an RTSP camera"}>
+              onClick={() => createStream(v.id, undefined, { id: slot.id, title: slot.title, analyticsName, prefix: slugify(analyticsName) })} title={slot.streams.length ? "Another RTSP camera from this video" : "Publish this video as an RTSP camera"}>
               <CameraIcon className="h-3.5 w-3.5" /> New stream
             </button>
           </div>
@@ -462,12 +425,9 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
             }
           }} />
       )}
-      {dialog === "run" && v && (
-        <RunDialog slot={slot} video={v} analyticsName={analyticsName} onClose={() => setDialog(null)} onDone={onChanged} />
-      )}
       {dialog === "remove" && (
         slot.streams.length > 0 ? (
-          <ConfirmDialog title="Delete its streams first" confirmLabel="OK" onConfirm={() => setDialog(null)} onCancel={() => setDialog(null)}
+          <ConfirmDialog title="Delete its streams first (on the Streams page)" confirmLabel="OK" onConfirm={() => setDialog(null)} onCancel={() => setDialog(null)}
             message={<>'{slot.title}' still has {slot.streams.length} stream(s). Delete them first, so no edge loses its
               camera by accident. The video itself stays in the library either way.</>} />
         ) : (
@@ -493,16 +453,10 @@ function UploadingOverlay({ name }: { name: string }) {
   );
 }
 
+/** One stream of a video: status, viewers, URL. Starting, stopping and deleting happen on the Streams page. */
 function StreamRow({ s, canWrite, onChanged }: { s: Stream; canWrite: boolean; onChanged: () => void }) {
   const addr = useRtspAddress();
   const toast = useToast();
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const live = s.desired_state === "RUNNING";
-  const act = async (fn: () => Promise<unknown>, done: string) => {
-    setBusy(true);
-    try { await fn(); toast("ok", done); onChanged(); } catch (e) { toast("bad", (e as ApiError).message); } finally { setBusy(false); }
-  };
   const rt = s.runtime;
   return (
     <li className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 text-sm">
@@ -526,19 +480,7 @@ function StreamRow({ s, canWrite, onChanged }: { s: Stream; canWrite: boolean; o
           onClick={async () => { if (await copyText(addr.url(s.rtsp_url))) toast("ok", "RTSP URL copied."); }}>
           <CopyIcon className="h-3.5 w-3.5" />
         </button>
-        {canWrite && (
-          live
-            ? <button className="btn-ghost btn-xs" disabled={busy} onClick={() => act(() => api.action(s.id, "stop"), `${s.name} stopped`)} title="Stop"><StopIcon className="h-3.5 w-3.5" /></button>
-            : <button className="btn-ghost btn-xs" disabled={busy} onClick={() => act(() => api.action(s.id, "start"), `${s.name} starting`)} title="Start (same URL)"><PlayIcon className="h-3.5 w-3.5" /></button>
-        )}
-        {canWrite && <button className="btn-ghost btn-xs text-red-600" disabled={busy} onClick={() => setConfirm(true)} title="Delete stream"><TrashIcon className="h-3.5 w-3.5" /></button>}
       </div>
-      {confirm && (
-        <ConfirmDialog title={`Delete ${s.name}?`} confirmLabel="Delete" danger onCancel={() => setConfirm(false)}
-          message={<>The URL <span className="font-mono">{addr.url(s.rtsp_url)}</span> stops working for good
-            {rt.viewer_count ? <> and <b>{rt.viewer_count} viewer(s)</b> are disconnected now</> : null}. The video stays in the library.</>}
-          onConfirm={() => { setConfirm(false); act(() => api.remove(s.id), `${s.name} deleted`); }} />
-      )}
     </li>
   );
 }
@@ -628,198 +570,6 @@ function PickVideoDialog({ current, exclude, onClose, onPick, onUpload }: {
           );
         })}
       </ul>
-    </Modal>
-  );
-}
-
-function RunDialog({ slot, video, analyticsName, onClose, onDone }: {
-  slot: AnalyticsSlot; video: Video; analyticsName: string; onClose: () => void; onDone: () => void;
-}) {
-  const addr = useRtspAddress();
-  const { streams, system, config, user } = useRig();
-  const [outputSize, setOutputSize] = useState<string>("original"); // same size as the file: no scaling unless asked
-  const [clock, setClock] = useState<{ on: boolean; tz: ClockTz }>({ on: false, tz: "IST" });
-  const [countText, setCountText] = useState("1");
-  const [lead, setLead] = useState<LeadInValue>({
-    mode: config?.default_lead_in_mode ?? "fixed", seconds: config?.default_lead_in_s ?? 5, holdMax: null });
-  const count = Math.max(1, Math.min(20, Math.floor(Number(countText)) || 1));
-  const countErr = /^\s*([1-9]|1\d|20)\s*$/.test(countText) ? null : "Enter 1 to 20";
-  const [prefix, setPrefix] = useState(slugify(analyticsName));
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
-  const [mode, setMode] = useState<"loop" | "once">("loop");
-  const [startNow, setStartNow] = useState(true);
-  const [fastStart, setFastStart] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [result, setResult] = useState<RunResult | null>(null);
-
-  const names = useMemo(() => {
-    const taken = new Set((streams ?? []).map((s) => s.name.toLowerCase()));
-    const out: string[] = [];
-    for (let n = 1; out.length < count; n++) if (!taken.has(`${prefix}-${n}`.toLowerCase())) out.push(`${prefix}-${n}`);
-    return out;
-  }, [streams, prefix, count]);
-  const startErr = parseTime(start).error;
-  const endErr = parseTime(end).error;
-  const prefixErr = /^[A-Za-z0-9_-]{1,50}$/.test(prefix) ? null : "Letters, digits, '-' and '_' only";
-  const room = system?.streams ? system.streams.max_active - system.streams.desired_running : null;
-
-  const run = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      const r = await api.runSlot(slot.id, { count, name_prefix: prefix, start: start.trim() || null, end: end.trim() || null,
-        mode, start_now: startNow, force_transcode: fastStart, output_size: outputSize, ...leadInBody(lead),
-        ...(config?.features?.includes("clock_overlay") ? { clock: clock.on, clock_tz: clock.tz } : {}) });
-      setResult(r);
-      onDone();
-    } catch (e) {
-      setErr((e as ApiError).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (result) {
-    const urls = result.created.map((s) => addr.url(s.rtsp_url)).join("\n");
-    return (
-      <Modal title={`${result.created.length} stream(s) created`} onClose={onClose}>
-        <p className="text-sm text-muted">Paste these into the Video Analytics portal as the cameras' RTSP URLs.
-          {startNow && " They are starting now; the first picture appears within a few seconds."}</p>
-        <ul className="mt-3 space-y-1">
-          {result.created.map((s) => (
-            <li key={s.id} className="flex items-center gap-2 rounded-lg bg-surface-2 px-2 py-1">
-              <span className="min-w-0 flex-1 truncate font-mono text-sm">{addr.url(s.rtsp_url)}</span>
-              <CopyButton text={addr.url(s.rtsp_url)} />
-            </li>
-          ))}
-        </ul>
-        {result.errors.length > 0 && (
-          <div className="mt-3"><WarnBox>
-            {result.errors.map((e) => <div key={e.name}><b>{e.name}</b>: {e.error}</div>)}
-            {result.skipped.length > 0 && <div>Not created: {result.skipped.join(", ")}</div>}
-          </WarnBox></div>
-        )}
-        <div className="mt-4 flex justify-end gap-2">
-          {result.created.length > 1 && <CopyButton text={urls} label="Copy all URLs" />}
-          <button className="btn-primary" onClick={onClose}>Done</button>
-        </div>
-      </Modal>
-    );
-  }
-
-  const blocked = blockedShape(video, config?.output);
-  const canRun = !busy && !countErr && !startErr && !endErr && !prefixErr;
-  const why = countErr ? "Check the number of cameras" : prefixErr ? "Check the name prefix"
-    : startErr || endErr ? "Check the start / end time" : null;
-  const footer = (
-    <div className="flex flex-wrap items-center justify-end gap-2">
-      <p aria-live="polite" className={`mr-auto min-w-0 truncate text-sm ${why ? "text-red-600 dark:text-red-400" : "text-muted"}`}>
-        {why ?? `${count} stream${count > 1 ? "s" : ""}${startNow ? ", starting at once" : ", not started yet"}`}
-      </p>
-      <button className="btn-secondary" onClick={onClose}>Cancel</button>
-      <button className="btn-primary" disabled={!canRun} onClick={run}>
-        {busy ? <Spinner /> : <CameraIcon />} Create {count} stream{count > 1 ? "s" : ""}
-      </button>
-    </div>
-  );
-
-  return (
-    <Modal title={`New stream from '${slot.title}'`} subtitle={analyticsName} onClose={onClose} wide footer={footer}>
-      <div className="grid gap-x-7 gap-y-6 md:grid-cols-[minmax(0,1fr)_16rem]">
-        <div className="min-w-0 space-y-7">
-          <Section title="Cameras">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-sm font-medium text-fg" htmlFor="run-count">Number of cameras</label>
-                <input id="run-count" type="number" min={1} max={20} className={`input ${countErr ? "input-error" : ""}`}
-                  value={countText} onChange={(e) => setCountText(e.target.value)} />
-                <p className={`mt-1 text-xs ${countErr ? "text-red-600" : "text-muted"}`}>
-                  {countErr ?? (room !== null ? `Room for ${Math.max(0, room)} more running stream(s) on this server.` : "1 to 20")}
-                </p>
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-medium text-fg" htmlFor="run-prefix">Name prefix</label>
-                <input id="run-prefix" className={`input font-mono ${prefixErr ? "input-error" : ""}`} value={prefix}
-                  onChange={(e) => setPrefix(e.target.value)} autoComplete="off" spellCheck={false} />
-                <p className={`mt-1 text-xs ${prefixErr ? "text-red-600" : "text-muted"}`}>{prefixErr ?? "Streams are named prefix-1, prefix-2, …"}</p>
-              </div>
-            </div>
-          </Section>
-
-          <Section title="What plays" aside={`File length ${formatTime(video.duration_s, false)}`}>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-sm font-medium text-fg" htmlFor="run-start">Start at (optional)</label>
-                <input id="run-start" className={`input font-mono ${startErr ? "input-error" : ""}`} value={start}
-                  onChange={(e) => setStart(e.target.value)} placeholder="00:00:00" />
-                <p className={`mt-1 text-xs ${startErr ? "text-red-600" : "text-muted"}`}>{startErr ?? "from the beginning if empty"}</p>
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-medium text-fg" htmlFor="run-end">End at (optional)</label>
-                <input id="run-end" className={`input font-mono ${endErr ? "input-error" : ""}`} value={end}
-                  onChange={(e) => setEnd(e.target.value)} placeholder="end of video" />
-                <p className={`mt-1 text-xs ${endErr ? "text-red-600" : "text-muted"}`}>{endErr ?? "to the end if empty"}</p>
-              </div>
-            </div>
-            <ClipperButton videoId={video.id} start={parseTime(start).seconds} end={parseTime(end).seconds}
-              builtIn={!!config?.features?.includes("clipper")} />
-            <div className="flex flex-wrap items-center gap-3">
-              <Segmented name="run-mode" ariaLabel="Playback" value={mode} onChange={setMode}
-                options={[{ value: "loop", label: "Loop forever" }, { value: "once", label: "Play once" }]} />
-              <label className="ml-auto flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} /> Start now
-              </label>
-            </div>
-          </Section>
-
-          <Section title="Output">
-            {blocked && (
-              <WarnBox>This video is {SHAPE_TEXT[video.shape ?? "other"]}, not 16:9, so it can't be streamed. Make a 16:9 copy
-                in the shared library (blurred bars, black bars or crop), then add the copy to this analytics.</WarnBox>
-            )}
-            <OutputSizeField out={config?.output} video={video} value={outputSize} onChange={setOutputSize}
-              isAdmin={!!user?.is_admin} idPrefix="run" />
-            {outputPlan(video, outputSize, config?.output) !== "live" &&
-              <FastStartNotice video={video} checked={fastStart} onChange={setFastStart} />}
-            <ClockField config={config} value={clock.on} tz={clock.tz} onChange={(on, tz) => setClock({ on, tz })} idPrefix="run" />
-          </Section>
-
-          <details className="group rounded-lg ring-1 ring-inset ring-line [&_summary::-webkit-details-marker]:hidden">
-            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2.5 text-sm hover:bg-surface-2">
-              <ChevronIcon className="h-4 w-4 text-muted transition-transform group-open:rotate-90" />
-              <span className="font-medium text-fg">Advanced</span>
-              <span className="truncate text-xs text-muted">Lead-in: {lead.mode === "none" ? "none"
-                : lead.mode === "hold" ? `until a viewer, then ${lead.seconds} s` : `${lead.seconds} s slate`}</span>
-            </summary>
-            <div className="border-t border-line px-3 py-3">
-              <div className="mb-1 text-sm font-medium text-fg">Lead-in (before the video)</div>
-              <LeadInFields value={lead} onChange={setLead} idPrefix="run-lead" />
-            </div>
-          </details>
-          {err && <ErrorBox>{err}</ErrorBox>}
-        </div>
-
-        <aside aria-label="Summary" className="min-w-0 space-y-4 md:sticky md:top-4 md:self-start">
-          <div className="overflow-hidden rounded-lg ring-1 ring-inset ring-line">
-            <div className="flex aspect-video items-center justify-center bg-slate-900">
-              {video.thumbnail_url ? <img src={video.thumbnail_url} alt="" className="h-full w-full object-cover" />
-                : <span className="text-xs text-slate-400">no picture</span>}
-            </div>
-            <div className="space-y-1.5 p-2.5">
-              <div className="truncate text-sm font-medium" title={video.filename}>{video.filename}</div>
-              <div className="flex flex-wrap gap-1">{videoChips(video, blocked ? "not 16:9" : null)}</div>
-            </div>
-          </div>
-          <div>
-            <h3 className="mb-1.5 text-sm font-semibold text-fg">Streams to create</h3>
-            <div className="flex flex-wrap gap-1">
-              {names.map((n) => <span key={n} className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-xs ring-1 ring-inset ring-line">{n}</span>)}
-            </div>
-          </div>
-        </aside>
-      </div>
     </Modal>
   );
 }

@@ -99,6 +99,25 @@ export function applyLibraryFilters(videos: Video[], f: LibraryFilters, _out?: O
   return list.sort(cmp[f.sort]);
 }
 
+/** How long a newly added video counts as "new" (highlighted until it is tagged to an analytics). */
+export const NEW_VIDEO_WINDOW_MS = 7 * 24 * 3600 * 1000;
+
+/** When the video arrived in the library: first seen by the server, else its upload time. */
+export function addedAt(v: Video): number | null {
+  const t = Date.parse(v.created_at ?? v.uploaded_at ?? "");
+  return Number.isFinite(t) ? t : null;
+}
+
+/**
+ * A streamable video added in the last 7 days that is not in any analytics yet: the Library
+ * highlights it and asks for a tag, and the menu counts it.
+ */
+export function isNewUntagged(v: Video, now = Date.now()): boolean {
+  if (v.status !== "READY" || v.compat_mode === "reject" || v.analytics?.length) return false;
+  const t = addedAt(v);
+  return t !== null && now - t < NEW_VIDEO_WINDOW_MS;
+}
+
 /** Everyone shown as an uploader, "admin" first. */
 export function uploaders(videos: Video[]): string[] {
   return [...new Set(videos.map(uploaderKey))].sort((a, b) => (a === "admin" ? -1 : b === "admin" ? 1 : a.localeCompare(b)));

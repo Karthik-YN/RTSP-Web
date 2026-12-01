@@ -26,7 +26,7 @@ export function ClockPage() {
             Put this page next to such a stream and take one photo or screen capture: the difference between the two times
             is the delay from the rig to that screen.</p>
         </div>
-        <Link to="/system" className="btn-secondary">Health and NTP check</Link>
+        <Link to="/?tab=health" className="btn-secondary">Health and NTP check</Link>
       </div>
       <div className="card grid gap-4 p-6 md:grid-cols-2" data-testid="rig-clock">
         {(["IST", "UTC"] as const).map((tz) => (
