@@ -2,6 +2,11 @@
 
 Phases 1–11 were built on the branch `feature/live-preview-and-launcher`; Phase 12 on `rig02-phase12-ux-naming-clock`, merged into `main` of the GitHub repository (PR #1, 2026-11-23).
 
+## 2026-12-02: Start together
+- **A video's streams start in the same instant.** Start all on a video's tile or an analytics video card, and New stream with several cameras, launch every stream at once instead of 2 s apart, so all cameras show the same frame at the same moment (the edge gets one frame per camera in each batch). Measured with 6 cameras: all live 1.5 s after Start all, within 0.1–0.3 s of each other in the video (before: about 2.5 s apart each, 15 s for all six). Streams with a lead-in wait for each other and then start together. Restart all on a tile or video card also brings them back together.
+- **Spacing is still there when wanted**: the form has a **Start together (same frame)** tickbox (on by default, the choice kept per browser). Untick it for the old 2 s spacing. Everything else (single starts, the analytics-section and page-wide Start all, selections, crash retries, recovery after a restart) is spaced as before.
+- API: `POST /api/streams/bulk` takes `"together": true` for start and restart. Event `streams.together` records each such launch.
+
 ## 2026-12-02: Streams page easier to find things in
 - **Streams under the right analytics**: a stream belongs to the analytics of the video card it was made from, else to the analytics its video is tagged with. Before, a stream made with New stream, Add streams or the Library showed under "Not in any analytics" even when its video was tagged (VehicleALPR showed 12 streams, 2 of them live; it now shows all 19). The same rule counts streams on the Overview and on each analytics page (its video cards list those streams too, and Start all / Stop all act on them). Section headers say how many are "via video tag".
 - **Jump to an analytics**: a row of chips (name, live / total) at the top; a click scrolls to that section. Section headers stay at the top while scrolling and also show how many are stopped. **Collapse all / Expand all**.

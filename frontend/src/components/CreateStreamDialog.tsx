@@ -222,6 +222,16 @@ function rememberMode(m: "loop" | "once") {
   try { localStorage.setItem(MODE_KEY, m); } catch { /* private mode: nothing to remember */ }
 }
 
+// Several streams at once: start them in the same instant (same frame on every camera) or keep the
+// usual 2 s spacing between starts. The last choice on this browser is kept (together the first time).
+const TOGETHER_KEY = "rtsp.startTogether";
+function lastTogether(): boolean {
+  try { return localStorage.getItem(TOGETHER_KEY) !== "spaced"; } catch { return true; }
+}
+function rememberTogether(on: boolean) {
+  try { localStorage.setItem(TOGETHER_KEY, on ? "together" : "spaced"); } catch { /* private mode: nothing to remember */ }
+}
+
 /** How many streams (simulated cameras) one "New stream" can make at once. */
 export const STREAM_COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64];
 
@@ -317,6 +327,8 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
   const names = useMemo(() => seriesNames(name, count, existing, !!slot), [name, count, existing, slot]);
   // "Start now" (on by default): off creates the streams stopped, to start later
   const [startNow, setStartNow] = useState(true);
+  const [together, setTogetherState] = useState(lastTogether);
+  const setTogether = (on: boolean) => { setTogetherState(on); rememberTogether(on); };
   const nameError = (edit && editLive && name !== edit.name) ? "Stop the stream before renaming it (its RTSP URL changes)."
     : names.map((n) => validateName(n, config.stream_name_pattern, config.reserved_names, existing)).find(Boolean) ?? null;
   // starting more streams than the server's limit allows: the extra ones would be refused
@@ -436,12 +448,12 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
       if (andStart) {
         setProgress(`Starting ${many.length}…`);
         const ids = many.filter((s) => !failed.some((f) => f.startsWith(`${s.name}:`))).map((s) => s.id);
-        const r = await api.bulk(ids, "start");
+        const r = await api.bulk(ids, "start", together && ids.length > 1);
         for (const x of r.results ?? []) if (!x.ok) failed.push(`#${x.id}: ${x.error}`);
       }
       toast(failed.length ? "bad" : "ok", failed.length
         ? `${many.length - failed.length} of ${many.length} done; ${failed[0]}`
-        : andStart ? `Starting ${many.length} streams${changed ? " with the new settings" : ""}.` : `Settings saved on ${many.length} streams.`);
+        : andStart ? `Starting ${many.length} streams${together ? " together" : ""}${changed ? " with the new settings" : ""}.` : `Settings saved on ${many.length} streams.`);
       onCreated();
       onClose();
     } catch (e) {
@@ -460,9 +472,17 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     setSubmitError(null);
     const made: Stream[] = [];
     try {
+      // together: create them all stopped, then start them in one go (same instant, same frame)
+      const atOnce = startNow && together && names.length > 1;
       for (const [i, n] of names.entries()) {
         if (names.length > 1) setProgress(`Creating ${i + 1} of ${names.length}…`);
-        made.push(await api.create({ ...body, name: n, start_now: startNow, ...leadInBody(lead), ...(slot ? { slot_id: slot.id } : {}) }));
+        made.push(await api.create({ ...body, name: n, start_now: startNow && !atOnce, ...leadInBody(lead), ...(slot ? { slot_id: slot.id } : {}) }));
+      }
+      if (atOnce) {
+        setProgress(`Starting ${made.length} together…`);
+        const r = await api.bulk(made.map((m) => m.id), "start", true);
+        const bad = (r.results ?? []).find((x) => !x.ok);
+        if (bad) toast("bad", `${r.ok} of ${made.length} started; ${bad.error}`);
       }
       setCreated(made);
       onCreated();
@@ -537,7 +557,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
                     : many ? { tone: "ok", text: changed ? `Applies the changes to all ${many.length}, then starts them` : `Starts all ${many.length} with their own settings` }
                     : edit ? { tone: "ok", text: editLive ? (changed ? "Saving restarts the stream with these settings" : "No changes")
                       : changed ? "Starts with the changed settings" : "Starts with the same settings as before" }
-                      : { tone: "ok", text: `Ready · ${count > 1 ? `${count} streams, ` : ""}${startNow ? "starts at once" : "not started yet"}${reencode ? " · re-encoded" : " · sent as it is"}` };
+                      : { tone: "ok", text: `Ready · ${count > 1 ? `${count} streams, ` : ""}${startNow ? (count > 1 ? (together ? "start together" : "start 2 s apart") : "starts at once") : "not started yet"}${reencode ? " · re-encoded" : " · sent as it is"}` };
 
   const setStartAt = (t: number) => setStart(t <= 0 ? "" : formatTime(t, false));
   const setEndAt = (t: number) => setEnd(dur !== null && t >= dur - 0.5 ? "" : formatTime(t, false));
@@ -599,6 +619,14 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
         {status.tone === "ok" ? <CheckIcon className="h-4 w-4 shrink-0" /> : status.tone === "bad" ? <AlertIcon className="h-4 w-4 shrink-0" /> : null}
         <span className="truncate">{status.text}</span>
       </p>
+      {(many ? many.length > 1 : !edit && startNow && count > 1) && (
+        <label className="flex cursor-pointer items-center gap-1.5 text-sm" data-testid="start-together"
+          title={"On: all of them start in the same instant, so every camera sends the same frame at the same moment.\n"
+            + "Off: starts are kept 2 s apart, so the edge never gets the same frame from two cameras."}>
+          <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={together} onChange={(e) => setTogether(e.target.checked)} />
+          Start together <span className="hidden text-muted sm:inline">(same frame)</span>
+        </label>
+      )}
       {!edit && (
         <label className="flex cursor-pointer items-center gap-1.5 text-sm" title="Off: the streams are created stopped; start them later on the Streams page">
           <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} /> Start now

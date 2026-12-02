@@ -36,6 +36,8 @@ class GroupIn(BaseModel):
 class BulkIn(BaseModel):
     stream_ids: list[int] = Field(min_length=1, max_length=200)
     action: Literal["start", "stop", "restart", "delete"]
+    # start / restart: launch them all in the same instant (no 2 s spacing), e.g. a video's Start all
+    together: bool = False
 
 
 class MembersIn(BaseModel):
@@ -124,11 +126,22 @@ def group_urls(gid: int, request: Request, format: Literal["txt", "csv"] = Query
     return "".join(f"{ctx.settings.public_rtsp_url(r.name, h)}\n" for r in rows)
 
 
-async def run_bulk(ctx: Context, ids: list[int], action: str, user: User) -> list[dict]:
+async def run_bulk(ctx: Context, ids: list[int], action: str, user: User, together: bool = False) -> list[dict]:
     sup = ctx.supervisor
     sem = asyncio.Semaphore(ctx.settings.recovery_concurrency)
+    ids = list(dict.fromkeys(ids))  # each stream once
+    batch = sup.begin_batch(ids) if together and action in ("start", "restart") and len(set(ids)) > 1 else None
+
+    started_ids: dict[int, bool] = {}
 
     async def one(sid: int) -> dict:
+        try:
+            return await act(sid)
+        finally:
+            if batch is not None and not started_ids.get(sid):
+                sup.batch_drop(batch, sid)  # not started after all: the others do not wait for it
+
+    async def act(sid: int) -> dict:
         async with sem:
             try:
                 row = sup.get_row(sid)
@@ -137,10 +150,12 @@ async def run_bulk(ctx: Context, ids: list[int], action: str, user: User) -> lis
                     if row.desired_state == "RUNNING":
                         return {"id": sid, "name": row.name, "ok": True, "result": "already running"}
                     await sup.start(sid, None, user.username)
+                    started_ids[sid] = True
                 elif action == "stop":
                     await sup.stop(sid, None, user.username)
                 elif action == "restart":
                     await sup.restart(sid, None, user.username)
+                    started_ids[sid] = True
                 else:
                     await sup.delete(sid, None, user.username)
                 return {"id": sid, "name": row.name, "ok": True, "result": action}
@@ -154,9 +169,11 @@ async def run_bulk(ctx: Context, ids: list[int], action: str, user: User) -> lis
 
 @router.post("/api/streams/bulk")
 async def bulk(body: BulkIn, ctx: Context = Depends(get_ctx), user: User = Depends(require_operator)):
-    results = await run_bulk(ctx, body.stream_ids, body.action, user)
+    results = await run_bulk(ctx, body.stream_ids, body.action, user, together=body.together)
     ok = sum(r["ok"] for r in results)
-    ctx.events.add("streams.bulk", f"{body.action} on {len(results)} stream(s): {ok} ok", username=user.username)
+    ctx.events.add("streams.bulk", f"{body.action} on {len(results)} stream(s): {ok} ok"
+                   f"{' (together)' if body.together and body.action in ('start', 'restart') else ''}",
+                   username=user.username)
     return {"ok": ok, "failed": len(results) - ok, "results": results}
 
 

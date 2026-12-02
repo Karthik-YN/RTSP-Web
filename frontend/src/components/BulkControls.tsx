@@ -18,13 +18,13 @@ export function useBulkRun(onDone?: () => void) {
   const rig = useRig();
   const toast = useToast();
   const [working, setWorking] = useState<BulkAction | null>(null);
-  const [pending, setPending] = useState<{ action: BulkAction; streams: Stream[]; label: string } | null>(null);
+  const [pending, setPending] = useState<{ action: BulkAction; streams: Stream[]; label: string; together: boolean } | null>(null);
 
-  const exec = async (action: BulkAction, streams: Stream[], label: string) => {
+  const exec = async (action: BulkAction, streams: Stream[], label: string, together = false) => {
     if (!streams.length) return;
     setWorking(action);
     try {
-      const r: BulkResult = await api.bulk(streams.map((s) => s.id), action);
+      const r: BulkResult = await api.bulk(streams.map((s) => s.id), action, together && action !== "stop");
       const failed = r.results.filter((x) => !x.ok);
       const verb = { start: "Started", stop: "Stopped", restart: "Restarted" }[action];
       if (failed.length) toast("bad", `${label}: ${r.ok} ok, ${failed.length} failed (${failed[0].error})`);
@@ -39,10 +39,10 @@ export function useBulkRun(onDone?: () => void) {
   };
 
   /** Ask first when readers would drop (stop/restart of more than one stream, or any with viewers). */
-  const run = (action: BulkAction, streams: Stream[], label: string) => {
+  const run = (action: BulkAction, streams: Stream[], label: string, together = false) => {
     const viewers = streams.reduce((n, s) => n + (s.runtime?.viewer_count ?? 0), 0);
-    if (action !== "start" && (streams.length > 1 || viewers > 0)) setPending({ action, streams, label });
-    else exec(action, streams, label);
+    if (action !== "start" && (streams.length > 1 || viewers > 0)) setPending({ action, streams, label, together });
+    else exec(action, streams, label, together);
   };
 
   const cap = rig.system?.streams;
@@ -59,9 +59,10 @@ export function useBulkRun(onDone?: () => void) {
             ? <p className="mt-2 font-medium text-amber-700 dark:text-amber-300">{viewers} reader{viewers === 1 ? " is" : "s are"} watching right now (an edge or a tester) and will lose the feed{pending.action === "restart" ? " for a few seconds" : ""}.</p>
             : <p className="mt-2">Nobody is reading these streams right now.</p>}
           {pending.action === "stop" && <p className="mt-2">The RTSP URLs stay the same; start them again any time.</p>}
+          {pending.action === "restart" && pending.together && n > 1 && <p className="mt-2">They come back together, in the same instant, showing the same frame.</p>}
         </>}
         onCancel={() => setPending(null)}
-        onConfirm={() => { const p = pending; setPending(null); exec(p.action, p.streams, p.label); }} />
+        onConfirm={() => { const p = pending; setPending(null); exec(p.action, p.streams, p.label, p.together); }} />
     );
   })();
 
@@ -80,12 +81,14 @@ export function useBulkRun(onDone?: () => void) {
  * buttons of a tile do not move around as its streams come up. Everything else is the same:
  * the same confirm step before readers are cut off, the same capacity warning.
  */
-export function StreamSetControls({ streams, label, size = "xs", showRestart = false, allLabels = false, extra, of, onStart }: {
+export function StreamSetControls({ streams, label, size = "xs", showRestart = false, allLabels = false, extra, of, onStart, together = false }: {
   streams: Stream[]; label: string; size?: "xs" | "sm"; showRestart?: boolean; allLabels?: boolean; extra?: ReactNode;
   /** what the set is (a video's name): buttons are then announced "Start all streams of <of>" */
   of?: string;
   /** Start all opens this (a settings form for the stopped streams) instead of starting them at once */
   onStart?: (stopped: Stream[]) => void;
+  /** Restart all brings them back in the same instant (a video's streams; see "Start together") */
+  together?: boolean;
 }) {
   const { user } = useRig();
   const { run, working, dialog, freeSlots } = useBulkRun();
@@ -107,7 +110,7 @@ export function StreamSetControls({ streams, label, size = "xs", showRestart = f
     : `Stop the ${live.length} live stream(s)`;
   const restartTitle = live.length === 0
     ? `Nothing to restart: none of the ${n} stream(s) are live`
-    : `Restart the ${live.length} live stream(s)`;
+    : `Restart the ${live.length} live stream(s)${together && live.length > 1 ? " together (same instant, same frame)" : ""}`;
   return (
     <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
       {(allLabels || stopped.length > 0) && <button className={btn} disabled={!!working || stopped.length === 0}
@@ -123,7 +126,7 @@ export function StreamSetControls({ streams, label, size = "xs", showRestart = f
       {showRestart && (allLabels || live.length > 0) && (
         <button className={btn} disabled={!!working || live.length === 0} title={restartTitle}
           aria-label={of ? `Restart all streams of ${of}` : undefined}
-          onClick={() => run("restart", live, `Restart ${label}`)}>
+          onClick={() => run("restart", live, `Restart ${label}`, together)}>
           {working === "restart" ? <Spinner /> : <RestartIcon className={ic} />} {allLabels ? "Restart all" : "Restart"}
         </button>
       )}

@@ -229,8 +229,13 @@ describe("Insights", () => {
     await u.click(go);
     expect(await screen.findByText("2 streams created")).toBeInTheDocument();
     const made = writes.filter((w) => w.method === "POST" && w.path === "/api/streams");
+    // created stopped, then started together in one request (same instant, same frame)
     expect(made.map((w) => [w.body.name, w.body.slot_id, w.body.video_id, w.body.start_now]))
-      .toEqual([["vehiclealpr-1", 9, 1, true], ["vehiclealpr-2", 9, 1, true]]);
+      .toEqual([["vehiclealpr-1", 9, 1, false], ["vehiclealpr-2", 9, 1, false]]);
+    const bulk = writes.filter((w) => w.path === "/api/streams/bulk");
+    expect(bulk).toHaveLength(1);
+    expect(bulk[0].body).toMatchObject({ action: "start", together: true });
+    expect((bulk[0].body.stream_ids as number[])).toHaveLength(2);
   });
 
   it("the old Streams tab of an analytics goes to the Streams page, filtered", async () => {
@@ -376,9 +381,47 @@ describe("Streams", () => {
     const go = screen.getByRole("button", { name: "Save & start 2" });
     await waitFor(() => expect(go).toBeEnabled());
     await u.click(go);
-    await waitFor(() => expect(writes).toContainEqual({ method: "POST", path: "/api/streams/bulk", body: { stream_ids: [1, 2], action: "start" } }));
+    await waitFor(() => expect(writes).toContainEqual({ method: "POST", path: "/api/streams/bulk", body: { stream_ids: [1, 2], action: "start", together: true } }));
     expect(writes.filter((w) => w.method === "PATCH").map((w) => [w.path, w.body]))
       .toEqual([["/api/streams/1", { mode: "once" }], ["/api/streams/2", { mode: "once" }]]);
+  });
+
+  it("Start together can be unticked: starts are then spaced, and the choice is kept for next time", async () => {
+    streams[0] = { ...streams[0], status: "STOPPED", desired_state: "STOPPED", running_since: null };
+    const u = userEvent.setup();
+    await open("/streams");
+    const tile = await screen.findByRole("group", { name: /^Video ALPR_gate_01\.mp4, 0 of 2/ });
+    await u.click(within(tile).getByRole("button", { name: "Start all streams of ALPR_gate_01.mp4" }));
+    const dialog = await screen.findByRole("dialog");
+    const box = within(dialog).getByRole("checkbox", { name: /Start together/ });
+    expect(box).toBeChecked(); // together by default
+    await u.click(box);
+    const go = screen.getByRole("button", { name: "Start 2" });
+    await waitFor(() => expect(go).toBeEnabled());
+    await u.click(go);
+    await waitFor(() => expect(writes).toContainEqual({ method: "POST", path: "/api/streams/bulk", body: { stream_ids: [1, 2], action: "start" } }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await u.click(within(tile).getByRole("button", { name: "Start all streams of ALPR_gate_01.mp4" }));
+    expect(within(await screen.findByRole("dialog")).getByRole("checkbox", { name: /Start together/ })).not.toBeChecked();
+  });
+
+  it("Restart all on a video's tile brings its streams back together", async () => {
+    streams[1] = { ...streams[1], status: "RUNNING", desired_state: "RUNNING" };
+    const u = userEvent.setup();
+    await open("/streams");
+    const tile = await screen.findByRole("group", { name: /^Video ALPR_gate_01\.mp4, 2 of 2/ });
+    await u.click(within(tile).getByRole("button", { name: "Restart all streams of ALPR_gate_01.mp4" }));
+    const confirm = await screen.findByRole("dialog");
+    expect(confirm).toHaveTextContent("They come back together");
+    await u.click(within(confirm).getByRole("button", { name: "Restart 2" }));
+    await waitFor(() => expect(writes).toContainEqual({ method: "POST", path: "/api/streams/bulk", body: { stream_ids: [1, 2], action: "restart", together: true } }));
+  });
+
+  it("a single stream's form has no Start together", async () => {
+    const u = userEvent.setup();
+    await open("/streams");
+    await u.click(await screen.findByRole("button", { name: /^New stream/ }));
+    expect(within(await screen.findByRole("dialog")).queryByRole("checkbox", { name: /Start together/ })).toBeNull();
   });
 
   it("Start all with one stopped stream opens that stream's own form", async () => {

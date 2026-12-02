@@ -384,7 +384,7 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
             </div>
             {canWrite && controllable.length > 0 && (
               <div data-testid="slot-controls">
-                <StreamSetControls streams={controllable} allLabels showRestart of={slot.title} label={`the streams of ${slot.title}`}
+                <StreamSetControls streams={controllable} allLabels showRestart together of={slot.title} label={`the streams of ${slot.title}`}
                   onStart={(stopped) => editStreams(stopped.length === 1 ? stopped[0] : stopped)} />
               </div>
             )}

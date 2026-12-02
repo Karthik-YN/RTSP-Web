@@ -212,8 +212,9 @@ export const api = {
     if (!r.ok) throw new ApiError(r.status, "Could not load the group's URLs.");
     return r.text();
   },
-  bulk: (stream_ids: number[], action: "start" | "stop" | "restart" | "delete") =>
-    request<BulkResult>("POST", "/api/streams/bulk", { stream_ids, action }),
+  /** `together`: start / restart them all in the same instant (no 2 s spacing), e.g. a video's Start all */
+  bulk: (stream_ids: number[], action: "start" | "stop" | "restart" | "delete", together = false) =>
+    request<BulkResult>("POST", "/api/streams/bulk", together ? { stream_ids, action, together } : { stream_ids, action }),
   deleteVideo: (id: number) => request<{ message: string }>("DELETE", `/api/videos/${id}`),
   convertVideo: (id: number, opts?: { profile: ConvertProfile; fit?: ConvertFit }) =>
     request<Conversion>("POST", `/api/videos/${id}/convert`, opts),

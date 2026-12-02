@@ -167,6 +167,9 @@ class Settings(BaseSettings):
     start_spacing_s: float = 2.0
     start_ready_wait_s: float = 5.0  # stop waiting for a start that never comes on air
     start_phase_margin_s: float = 0.25  # extra content gap for streams of the same video
+    # "Start together" (a video's Start all): the longest the streams wait for each other
+    # (lead-ins, slow checks) before the ready ones are launched anyway.
+    start_together_wait_s: float = 120.0
 
     # --------------------------------------------------------------- lead-in
     # A per-stream "slate" (black, stream name, running clock) on the URL before

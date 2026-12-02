@@ -106,6 +106,18 @@ class Runtime:
     go_event: asyncio.Event | None = None  # "Start video now"
     slate_up: asyncio.Event | None = None  # set once the slate is on the URL
     begun_mono: float | None = None  # when the user (or recovery) asked for the start: queue order
+    batch: "SyncBatch | None" = None  # started together with other streams (see start_together)
+
+
+@dataclass(eq=False)
+class SyncBatch:
+    """Streams started together ("Start all" of a video): none is launched until every one is ready
+    to be (its lead-in, if any, is over), then all are launched in the same instant, outside the
+    start queue, so every camera shows the same frame at the same moment."""
+    waiting: set[int]
+    size: int
+    arrived: list[Runtime] = field(default_factory=list)
+    done: bool = False
 
 
 class StreamSupervisor:
@@ -512,6 +524,8 @@ class StreamSupervisor:
         async with rt.lock:
             row = self.get_row(stream_id)
             self._check_version(row, expected_version)
+            if rt.batch is not None:
+                self.batch_drop(rt.batch, stream_id)
             self._update(stream_id, desired_state=DesiredState.STOPPED, version=row.version + 1,
                          updated_at=utcnow(), updated_by=user)
             await self._stop_process(rt, StreamStatus.STOPPED, f"stopped by {user or 'user'}")
@@ -544,6 +558,8 @@ class StreamSupervisor:
         async with rt.lock:
             row = self.get_row(stream_id)
             self._check_version(row, expected_version)
+            if rt.batch is not None:
+                self.batch_drop(rt.batch, stream_id)
             await self._stop_process(rt, StreamStatus.STOPPED, "deleting")
             await self._clear_slate(row.name)
             self.slates.prune(stream_id)
@@ -660,6 +676,8 @@ class StreamSupervisor:
         mode = row.lead_in_mode or "none"
         self._cancel_lead(rt)
         rt.begun_mono = time.monotonic()
+        if mode == "hold" and rt.batch is not None:  # waits for its own viewer: not part of the batch
+            self.batch_drop(rt.batch, rt.stream_id)
         if mode == "none":
             await self._clear_slate(row.name)
             await self._spawn(rt, user_initiated=True)
@@ -875,6 +893,22 @@ class StreamSupervisor:
             return
         if rt.publisher and rt.publisher.alive():  # never two publishers
             await self._stop_process(rt, StreamStatus.RESTARTING, "replacing publisher")
+        b = rt.batch
+        if b is not None and user_initiated:
+            if rt.ticket is not None:
+                self.gate.cancel(rt.ticket)
+                rt.ticket = None
+            if not b.done:  # wait for the others, then all launch at once (_launch_batch)
+                if rt not in b.arrived:
+                    b.arrived.append(rt)
+                b.waiting.discard(rt.stream_id)
+                self._update(rt.stream_id, status=StreamStatus.STARTING, pid=None,
+                             status_detail=f"Waiting to start together with {b.size - 1} other stream(s)")
+                self._maybe_fire(b)
+                return
+            rt.batch = None  # the batch has gone (waited too long): start now, still without spacing
+            await self._launch(rt, user_initiated)
+            return
         if not self.gate.enabled:
             await self._launch(rt, user_initiated)
             return
@@ -994,8 +1028,15 @@ class StreamSupervisor:
 
     async def _launch(self, rt: Runtime, user_initiated: bool = False) -> None:
         """Spawn the publisher now. Caller must hold rt.lock."""
+        prep = await self._prepare_launch(rt)
+        if prep is not None:
+            await self._start_publisher(rt, *prep, user_initiated=user_initiated)
+
+    async def _prepare_launch(self, rt: Runtime) -> tuple[Stream, PublishPlan, list[str]] | None:
+        """Everything before spawning FFmpeg (source check, plan, playlist, command).
+        Returns None when the stream cannot be launched now. Caller must hold rt.lock."""
         if self._shutting_down:
-            return
+            return None
         row = self.get_row(rt.stream_id)
         if rt.publisher and rt.publisher.alive():  # never two publishers
             await self._stop_process(rt, StreamStatus.RESTARTING, "replacing publisher")
@@ -1004,19 +1045,24 @@ class StreamSupervisor:
         change = await asyncio.to_thread(describe_change, row.source_fingerprint, path)
         if change:
             await self._fail_source(rt, row, change)
-            return
+            return None
         if self.mtx.state == DOWN:
             rt.waiting_for_mediamtx = True
             self._update(rt.stream_id, status=StreamStatus.RESTARTING, pid=None,
                          status_detail="Waiting for MediaMTX to come back up")
-            return
+            return None
         try:
             plan = self._plan(row)
             await asyncio.to_thread(write_playlist, plan)
             argv = build_command(plan, self.s)
         except Exception as exc:
             self._update(rt.stream_id, status=StreamStatus.ERROR, last_error=f"Cannot build publisher: {exc}")
-            return
+            return None
+        return row, plan, argv
+
+    async def _start_publisher(self, rt: Runtime, row: Stream, plan: PublishPlan, argv: list[str],
+                               user_initiated: bool = False) -> None:
+        """Spawn FFmpeg from a prepared plan. Caller must hold rt.lock."""
         rt.plan = plan
         rt.fingerprint = row.source_fingerprint
         rt.stop_requested = False
@@ -1313,6 +1359,83 @@ class StreamSupervisor:
             return
         self.events.add("mediamtx.up", f"MediaMTX available; republishing {len(todo)} stream(s)")
         asyncio.create_task(self.start_many(todo, reason="mediamtx-recovery"))
+
+    # ======================================================== start together
+    def begin_batch(self, ids: list[int]) -> SyncBatch:
+        """Mark streams to be started together (call before starting / restarting each of them).
+        A stream that is not started after all (refused, already running, stopped meanwhile)
+        must be taken out with ``batch_drop``; if some never get there, the others are
+        launched anyway after ``start_together_wait_s``."""
+        uniq = list(dict.fromkeys(ids))
+        b = SyncBatch(waiting=set(uniq), size=len(uniq))
+        for sid in uniq:
+            rt = self.runtime(sid)
+            if rt.batch is not None and rt.batch is not b:
+                self.batch_drop(rt.batch, sid)
+            rt.batch = b
+        loop = asyncio.get_running_loop()
+        loop.call_later(self.s.start_together_wait_s, lambda: self._fire(b, timed_out=True))
+        return b
+
+    def batch_drop(self, b: SyncBatch, stream_id: int) -> None:
+        rt = self.runtimes.get(stream_id)
+        if rt is not None and rt.batch is b:
+            rt.batch = None
+        b.waiting.discard(stream_id)
+        b.arrived = [r for r in b.arrived if r.stream_id != stream_id]
+        self._maybe_fire(b)
+
+    def _maybe_fire(self, b: SyncBatch) -> None:
+        if not b.waiting:
+            self._fire(b)
+
+    def _fire(self, b: SyncBatch, timed_out: bool = False) -> None:
+        if b.done:
+            return
+        b.done = True
+        if timed_out and b.waiting:
+            log.warning("start together: %d stream(s) not ready after %gs; launching the %d ready",
+                        len(b.waiting), self.s.start_together_wait_s, len(b.arrived))
+        if b.arrived:
+            asyncio.create_task(self._launch_batch(b), name="start-together")
+
+    async def _launch_batch(self, b: SyncBatch) -> None:
+        """Prepare every stream of the batch, then spawn all their publishers in the same instant."""
+        async def prepare(rt: Runtime):
+            async with rt.lock:
+                if rt.batch is not b or self._shutting_down:
+                    return None
+                rt.batch = None
+                try:
+                    row = self.get_row(rt.stream_id)
+                except NotFound:
+                    return None
+                if row.desired_state != DesiredState.RUNNING or (rt.publisher and rt.publisher.alive()):
+                    return None
+                prep = await self._prepare_launch(rt)
+                return (rt, prep) if prep is not None else None
+
+        ready = [x for x in await asyncio.gather(*(prepare(r) for r in list(b.arrived)), return_exceptions=True)
+                 if isinstance(x, tuple)]
+
+        async def go(rt: Runtime, prep) -> None:
+            async with rt.lock:
+                if self._shutting_down or rt.batch is not None or rt.ticket is not None:
+                    return
+                try:
+                    row = self.get_row(rt.stream_id)
+                except NotFound:
+                    return
+                if row.desired_state != DesiredState.RUNNING or (rt.publisher and rt.publisher.alive()):
+                    return
+                await self._start_publisher(rt, *prep, user_initiated=True)
+
+        t0 = time.monotonic()
+        await asyncio.gather(*(go(rt, prep) for rt, prep in ready), return_exceptions=True)
+        if ready:
+            self.events.add("streams.together", f"{len(ready)} stream(s) launched together "
+                            f"(within {1000 * (time.monotonic() - t0):.0f} ms)",
+                            data={"ids": [rt.stream_id for rt, _ in ready]})
 
     async def start_many(self, ids: list[int], reason: str) -> list[dict]:
         """Start several streams in parallel with bounded concurrency.

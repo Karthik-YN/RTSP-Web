@@ -751,7 +751,7 @@ function VideoTile({ video, title, streams, c }: { video: Video | null; title: s
       </div>
       {c.user?.can_write && (
         <div className="flex flex-wrap items-center gap-1.5 border-y border-line bg-surface-2/60 px-3 py-2" data-testid="tile-controls">
-          {mine.length > 0 && <StreamSetControls streams={mine} allLabels showRestart of={title} label={`the streams of ${title}`}
+          {mine.length > 0 && <StreamSetControls streams={mine} allLabels showRestart together of={title} label={`the streams of ${title}`}
             onStart={c.onEdit ? (stopped) => c.onEdit!(stopped.length === 1 ? stopped[0] : stopped) : undefined} />}
           {c.onAdd && video && (
             <button className="btn-secondary btn-xs ml-auto" onClick={() => c.onAdd!(video.id)}
