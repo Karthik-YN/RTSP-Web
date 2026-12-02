@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { buildStreamAnalytics } from "../lib/streamAnalytics";
 import { Link } from "react-router-dom";
 import { useRig } from "../hooks/useRigData";
 import type { AnalyticsItem, Stream, Video } from "../types/api";
@@ -49,14 +50,14 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean }) {
 
   // who belongs where: stream -> analytics (by slot), video -> analytics (from the library)
   const index = useMemo(() => {
-    const slotOwner = new Map<number, number>();
-    for (const c of analytics ?? []) for (const a of c.analytics) for (const sid of a.slot_ids) slotOwner.set(sid, a.id);
+    // a stream belongs to its card's analytics, else to its video's tags (lib/streamAnalytics)
+    const owner = buildStreamAnalytics(analytics, videos);
     const streamsOf = new Map<number, Stream[]>();
     const loose: Stream[] = [];
     for (const s of streams ?? []) {
-      const aid = s.slot_id != null ? slotOwner.get(s.slot_id) : undefined;
-      if (aid === undefined) loose.push(s);
-      else streamsOf.set(aid, [...(streamsOf.get(aid) ?? []), s]);
+      const all = owner.all(s);
+      if (!all.length) loose.push(s);
+      for (const a of all) streamsOf.set(a.id, [...(streamsOf.get(a.id) ?? []), s]);
     }
     const videosOf = new Map<number, Video[]>();
     const looseVideos: Video[] = [];

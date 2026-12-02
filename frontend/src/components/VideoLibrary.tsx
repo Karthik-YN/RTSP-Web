@@ -668,7 +668,7 @@ const VideoCard = memo(function VideoCard(p: ItemProps) {
         <button className="absolute inset-0 flex items-center justify-center bg-black/0 transition hover:bg-black/30"
           onClick={() => (onToggle ? onToggle(v) : setPlaying(true))} aria-label={onToggle ? `Select ${v.filename}` : `Play ${v.filename}`}
           tabIndex={onToggle ? -1 : 0}>
-          {!onToggle && <span className="rounded-full bg-black/60 p-3 text-white opacity-80 transition group-hover:opacity-0 group-focus-within:opacity-0"><PlayIcon className="h-6 w-6" /></span>}
+          {!onToggle && <span className="rounded-full bg-black/60 p-3 text-white opacity-80 transition group-hover:opacity-0 group-has-[:focus-visible]:opacity-0"><PlayIcon className="h-6 w-6" /></span>}
         </button>
         <HoverInfo v={v} hint={onToggle ? "Click to select" : "Click to play"} />
         {fresh && (
@@ -770,7 +770,7 @@ function HoverInfo({ v, hint }: { v: Video; hint: string }) {
   const analytics = [...new Set((v.analytics ?? []).map((a) => a.name))];
   const fps = v.fps ? `${v.fps.toFixed(2).replace(/\.?0+$/, "")} fps` : null;
   return (
-    <div className="pointer-events-none absolute inset-0 flex flex-col gap-0.5 bg-black/80 p-2.5 text-[11px] leading-snug text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+    <div className="pointer-events-none absolute inset-0 flex flex-col gap-0.5 bg-black/80 p-2.5 text-[11px] leading-snug text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100"
       data-testid="hover-info" aria-hidden="true">
       <div className="truncate font-mono text-xs font-semibold">{v.filename}</div>
       <div className="truncate text-white/85">

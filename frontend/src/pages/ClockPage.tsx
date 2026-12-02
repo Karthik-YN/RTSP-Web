@@ -28,11 +28,11 @@ export function ClockPage() {
         </div>
         <Link to="/?tab=health" className="btn-secondary">Health and NTP check</Link>
       </div>
-      <div className="card grid gap-4 p-6 md:grid-cols-2" data-testid="rig-clock">
+      <div className="card grid gap-4 p-4 sm:p-6 md:grid-cols-2" data-testid="rig-clock">
         {(["IST", "UTC"] as const).map((tz) => (
-          <div key={tz} className="rounded-xl bg-slate-950 p-6 text-center text-white">
+          <div key={tz} className="min-w-0 rounded-xl bg-slate-950 p-4 text-center text-white sm:p-6">
             <div className="text-sm font-semibold tracking-wide text-slate-300">{tz === "IST" ? "IST · UTC+5:30" : "UTC"}</div>
-            <div className="mt-2 font-mono text-5xl font-bold tabular-nums sm:text-6xl" aria-live="off">{formatClock(rig, tz)}</div>
+            <div className="mt-2 font-mono text-4xl font-bold tabular-nums sm:text-5xl lg:text-6xl" aria-live="off">{formatClock(rig, tz)}</div>
             <div className="mt-1 font-mono text-sm text-slate-400">{formatDate(rig, tz)}</div>
           </div>
         ))}

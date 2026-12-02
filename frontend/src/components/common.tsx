@@ -1,4 +1,4 @@
-import { Component, createContext, useCallback, useContext, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { StreamStatus } from "../types/api";
 
@@ -223,17 +223,39 @@ export function Avatar({ name, size = "sm" }: { name: string | null | undefined;
   );
 }
 
-/** A ⋯ button with a small menu: where rare or secondary actions live, to keep rows and cards calm. */
+/**
+ * A ⋯ button with a small menu: where rare or secondary actions live, to keep rows and cards calm.
+ * The menu is drawn on top of the page (not inside the card), so a card's edge never cuts it off; it opens
+ * below the button, or above it when there is no room below, and scrolls when it is taller than the window.
+ */
 export function MoreMenu({ label, items }: {
   label: string; items: { label: string; icon: ReactNode; onClick: () => void; danger?: boolean; disabled?: boolean; title?: string }[];
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!open || !anchor.current) { setPos(null); return; }
+    const r = anchor.current.getBoundingClientRect();
+    const vw = window.innerWidth, vh = window.innerHeight, gap = 4, margin = 8, width = 208;
+    const h = menu.current?.scrollHeight ?? 0;
+    const below = vh - r.bottom - gap - margin, above = r.top - gap - margin;
+    const up = h > below && above > below;
+    const maxHeight = Math.max(120, up ? above : below);
+    const shown = Math.min(h, maxHeight);
+    const top = up ? r.top - gap - shown : r.bottom + gap;
+    const left = Math.min(Math.max(margin, r.right - width), vw - width - margin);
+    setPos({ top, left, maxHeight });
+  }, [open, items.length]);
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    const inside = (t: EventTarget | null) => t instanceof Node && ((ref.current?.contains(t) ?? false) || (menu.current?.contains(t) ?? false));
+    const close = (e: MouseEvent) => { if (!inside(e.target)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    const away = () => setOpen(false); // scrolling or resizing: don't leave the menu floating away from its button
+    // scrolling the page or resizing: don't leave the menu floating away from its button (scrolling the menu itself is fine)
+    const away = (e: Event) => { if (!inside(e.target)) setOpen(false); };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
     window.addEventListener("scroll", away, true);
@@ -245,11 +267,13 @@ export function MoreMenu({ label, items }: {
   }, [open]);
   return (
     <div className="relative" ref={ref}>
-      <button type="button" aria-label={label} title="More" aria-haspopup="menu" aria-expanded={open}
+      <button ref={anchor} type="button" aria-label={label} title="More" aria-haspopup="menu" aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         className="rounded-lg border border-line bg-surface px-2 py-1 text-sm leading-none text-muted transition hover:bg-surface-2 hover:text-fg">⋯</button>
-      {open && (
-        <div role="menu" className="absolute right-0 top-full z-20 mt-1 w-52 rounded-lg border border-line bg-surface p-1 text-sm shadow-pop">
+      {open && createPortal(
+        <div ref={menu} role="menu" aria-label={label}
+          style={pos ? { position: "fixed", top: pos.top, left: pos.left, maxHeight: pos.maxHeight } : { position: "fixed", top: 0, left: 0, visibility: "hidden" }}
+          className="z-50 w-52 overflow-y-auto rounded-lg border border-line bg-surface p-1 text-sm shadow-pop">
           {items.map((it) => (
             <button key={it.label} role="menuitem" disabled={it.disabled} title={it.title}
               onClick={() => { setOpen(false); it.onClick(); }}
@@ -257,8 +281,7 @@ export function MoreMenu({ label, items }: {
               {it.icon}{it.label}
             </button>
           ))}
-        </div>
-      )}
+        </div>, document.body)}
     </div>
   );
 }

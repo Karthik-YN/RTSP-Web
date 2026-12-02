@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useLiveStream, useRig } from "../hooks/useRigData";
 import { api, ApiError } from "../services/api";
@@ -11,6 +11,8 @@ import { codeTone } from "./Naming";
 import { useRtspAddress } from "../hooks/useRtspAddress";
 import { isStreamLive, StreamSetControls, useBulkRun } from "./BulkControls";
 import { buildEdgeCsv, downloadText, edgeCsvFilename, frameHealth, readersTitle, type FrameHealth } from "../lib/edge";
+import { buildStreamAnalytics } from "../lib/streamAnalytics";
+import { Segmented } from "./FormParts";
 
 /** The ⋯ menu of a set of streams (an analytics' streams): copy their RTSP URLs, or download a CSV for setting up an edge. */
 export function StreamsMenu({ streams, name, code, analyticsId }: {
@@ -157,8 +159,18 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
   const toast = useToast();
   // ?filter=live|problems|stopped (links from the Insights numbers) picks the starting tab;
   // ?q= (a video's streams, from the Library) and ?analytics= (from an analytics) pre-fill the search / filter
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const [query, setQuery] = useState(() => params.get("q") ?? "");
+  // sort and the extra filters: from the address (shareable), else what this browser used last
+  const [sort, setSort] = useState<SortKey>(() => asSort(params.get("sort") ?? readPref(SORT_KEY)));
+  const [playback, setPlayback] = useState<"any" | "loop" | "once">(() => {
+    const m = params.get("mode"); return m === "loop" || m === "once" ? m : "any";
+  });
+  const [output, setOutput] = useState<"any" | "copy" | "transcode">(() => {
+    const o = params.get("output"); return o === "copy" || o === "transcode" ? o : "any";
+  });
+  const [withViewers, setWithViewers] = useState(() => params.get("viewers") === "1");
+  const [moreOpen, setMoreOpen] = useState(() => playback !== "any" || output !== "any" || withViewers);
   const [filter, setFilter] = useState<Filter>(() => {
     const f = params.get("filter");
     return f === "live" || f === "problems" || f === "stopped" ? f : "all";
@@ -173,14 +185,15 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
   const videoFps = new Map((videos ?? []).map((v) => [v.id, v.fps]));
   // the stored thumbnail of each stream's video: no frame grab from the live stream (keeps the page light)
   const videoThumb = new Map((videos ?? []).map((v) => [v.id, v.thumbnail_url]));
-  // stream.slot_id -> its analytics, for labels and the analytics filter
-  const slotAnalytics = new Map<number, { id: number; name: string; code?: string | null }>();
-  const analyticsOrder = new Map<number, number>();
-  for (const c of analytics ?? []) for (const a of c.analytics) analyticsOrder.set(a.id, analyticsOrder.size);
-  for (const c of analytics ?? []) for (const a of c.analytics) for (const sid of a.slot_ids) slotAnalytics.set(sid, a);
-  const analyticsOf = (s: Stream) => (s.slot_id != null ? slotAnalytics.get(s.slot_id) ?? null : null);
-  const usedAnalytics = [...new Map(streams.map(analyticsOf).filter(Boolean).map((a) => [a!.id, a!])).values()]
-    .sort((x, y) => x.name.localeCompare(y.name));
+  // a stream's analytics: the card it was made from, else its video's tags (see lib/streamAnalytics)
+  const index = useMemo(() => buildStreamAnalytics(analytics, videos), [analytics, videos]);
+  const analyticsOrder = index.order;
+  const analyticsOf = index.primary;
+  const usedAnalytics = useMemo(() => {
+    const n = new Map<number, { id: number; name: string; code?: string | null; count: number }>();
+    for (const st of streams) for (const a of index.all(st)) n.set(a.id, { ...a, count: (n.get(a.id)?.count ?? 0) + 1 });
+    return [...n.values()].sort((x, y) => x.name.localeCompare(y.name));
+  }, [streams, index]);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [view, setViewState] = useState<"cards" | "table">(() => (readPref(VIEW_KEY) === "table" ? "table" : "cards"));
   const [grouped, setGroupedState] = useState<boolean>(() => readPref(GROUP_KEY) !== "off");
@@ -256,20 +269,43 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
   const q = query.trim().toLowerCase();
   const shown = streams.filter((s) =>
     (groupFilter === null || s.group_id === groupFilter) &&
-    (analyticsFilter === null || analyticsOf(s)?.id === analyticsFilter) &&
+    (analyticsFilter === null || index.all(s).some((a) => a.id === analyticsFilter)) &&
     (filter === "all" || (filter === "live" && isLive(s)) || (filter === "problems" && isProblem(s)) ||
       (filter === "stopped" && !isLive(s)) || (filter === "mine" && s.owner === user?.username)) &&
+    (playback === "any" || s.playback_mode === playback) &&
+    (output === "any" || (output === "transcode" ? s.output_mode === "transcode" || !!s.clock : s.output_mode !== "transcode" && !s.clock)) &&
+    (!withViewers || s.runtime.viewer_count > 0) &&
     (!q || s.name.toLowerCase().includes(q) || s.source_rel_path.toLowerCase().includes(q) ||
-      (s.note ?? "").toLowerCase().includes(q) || (s.owner ?? "").toLowerCase().includes(q)))
-    // natural order: cam-2 before cam-10
-    .sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true, sensitivity: "base" }));
+      (s.note ?? "").toLowerCase().includes(q) || (s.owner ?? "").toLowerCase().includes(q) ||
+      index.all(s).some((a) => a.name.toLowerCase().includes(q) || (a.code ?? "").toLowerCase() === q)))
+    .sort(SORTS[sort].cmp);
+  const extraFilters = (playback !== "any" ? 1 : 0) + (output !== "any" ? 1 : 0) + (withViewers ? 1 : 0);
+
+  // the filters, sort and search go into the address, so a link opens the same view (other parameters kept)
+  useEffect(() => {
+    const next = new URLSearchParams(params);
+    const put = (k: string, v: string | null) => { if (v) next.set(k, v); else next.delete(k); };
+    put("q", query.trim() || null);
+    put("filter", filter === "all" || filter === "mine" ? null : filter);
+    put("analytics", analyticsFilter !== null ? String(analyticsFilter) : null);
+    put("sort", sort === "name" ? null : sort);
+    put("mode", playback === "any" ? null : playback);
+    put("output", output === "any" ? null : output);
+    put("viewers", withViewers ? "1" : null);
+    if (next.toString() !== params.toString()) setParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, filter, analyticsFilter, sort, playback, output, withViewers]);
+  const changeSort = (k: SortKey) => { setSort(k); writePref(SORT_KEY, k); };
   // sections: one per analytics (in the Overview's order), streams in no analytics last
   const sections: { key: string; title: string; code?: string | null; link?: string; items: Stream[] }[] = [];
   // until the analytics list has loaded, a flat list (not everything under "Not in any analytics")
   if (grouped && analytics) {
     const by = new Map<string, Stream[]>();
+    // filtered to one analytics: its streams go under it, even those whose video has other tags too
+    const sectionOf = (st: Stream) => (analyticsFilter !== null
+      ? index.all(st).find((a) => a.id === analyticsFilter) ?? null : analyticsOf(st));
     for (const s of shown) {
-      const a = analyticsOf(s);
+      const a = sectionOf(s);
       const k = a ? `a${a.id}` : "none";
       by.set(k, [...(by.get(k) ?? []), s]);
     }
@@ -277,7 +313,7 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
       : (analyticsOrder.get(Number(x.slice(1))) ?? 0) - (analyticsOrder.get(Number(y.slice(1))) ?? 0)));
     for (const k of keys) {
       const items = by.get(k)!;
-      const a = k === "none" ? null : analyticsOf(items[0]);
+      const a = k === "none" ? null : sectionOf(items[0]);
       sections.push(a ? { key: k, title: a.name, code: a.code, link: `/analytics/${a.id}`, items }
         : { key: k, title: "Not in any analytics", items });
     }
@@ -286,7 +322,18 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
     analyticsOf: grouped ? () => null : analyticsOf, url: (s) => addr.url(s.rtsp_url), mediamtxDown,
     thumbOf: (s) => (s.video_id != null ? videoThumb.get(s.video_id) ?? null : null), now: Date.now(),
     fpsOf: (s) => (s.video_id != null ? videoFps.get(s.video_id) ?? null : null),
-    videoOf: (s) => (s.video_id != null ? videoById.get(s.video_id) ?? null : null), onEdit, onAdd };
+    videoOf: (s) => (s.video_id != null ? videoById.get(s.video_id) ?? null : null), onEdit, onAdd,
+    sorted: sort !== "name" };
+  const sectionKeys = sections.filter((x) => x.key !== "all").map((x) => x.key);
+  const allFolded = sectionKeys.length > 0 && sectionKeys.every((k) => folded.includes(k));
+  const foldAll = (fold: boolean) => {
+    const next = fold ? [...new Set([...folded, ...sectionKeys])] : folded.filter((k) => !sectionKeys.includes(k));
+    setFolded(next); writePref(FOLD_KEY, JSON.stringify(next));
+  };
+  const jumpTo = (k: string) => {
+    if (folded.includes(k)) toggleFold(k);
+    requestAnimationFrame(() => document.getElementById(`streams-${k}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
   const allShownSelected = shown.length > 0 && shown.every((s) => selected.has(s.id));
   const someShownSelected = shown.some((s) => selected.has(s.id));
 
@@ -317,10 +364,23 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
           <select className="input h-8 w-auto py-1 text-xs" value={analyticsFilter ?? ""} aria-label="Filter by analytics"
             onChange={(e) => setAnalyticsFilter(e.target.value ? Number(e.target.value) : null)}>
             <option value="">All analytics</option>
-            {usedAnalytics.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            {usedAnalytics.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.count})</option>)}
           </select>
         )}
+        <select className="input h-8 w-auto py-1 text-xs" value={sort} aria-label="Sort streams" title="Order of the videos and their streams"
+          onChange={(e) => changeSort(e.target.value as SortKey)}>
+          {(Object.keys(SORTS) as SortKey[]).map((k) => <option key={k} value={k}>Sort: {SORTS[k].label}</option>)}
+        </select>
+        <button type="button" className={`btn-ghost btn-xs ${extraFilters ? "text-brand" : ""}`} aria-expanded={moreOpen}
+          onClick={() => setMoreOpen(!moreOpen)} title="Filter by loop / play once, stream copy / transcode, viewers">
+          <ChevronIcon className={`h-3.5 w-3.5 transition-transform ${moreOpen ? "rotate-90" : ""}`} />
+          More filters{extraFilters ? ` (${extraFilters})` : ""}
+        </button>
         <div className="ml-auto flex items-center gap-2">
+          {grouped && sectionKeys.length > 1 && (
+            <button type="button" className="btn-ghost btn-xs" onClick={() => foldAll(!allFolded)}>
+              {allFolded ? "Expand all" : "Collapse all"}</button>
+          )}
           <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-muted">
             <input type="checkbox" className="h-3.5 w-3.5 accent-blue-600" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} />
             Group by analytics
@@ -333,6 +393,41 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
           </div>
         </div>
       </div>
+
+      {moreOpen && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-surface-2/60 px-3 py-2 text-xs" aria-label="More filters">
+          <Segmented name="streams-playback" ariaLabel="Playback" size="sm" value={playback} onChange={setPlayback}
+            options={[{ value: "any", label: "Loop or once" }, { value: "loop", label: "Loop" }, { value: "once", label: "Play once" }]} />
+          <Segmented name="streams-output" ariaLabel="Output" size="sm" value={output} onChange={setOutput}
+            options={[{ value: "any", label: "Any output" }, { value: "copy", label: "Stream copy" }, { value: "transcode", label: "Transcoding" }]} />
+          <label className="flex cursor-pointer items-center gap-1.5 font-medium text-muted">
+            <input type="checkbox" className="h-3.5 w-3.5 accent-blue-600" checked={withViewers} onChange={(e) => setWithViewers(e.target.checked)} />
+            Only streams with viewers
+          </label>
+          {extraFilters > 0 && (
+            <button type="button" className="btn-ghost btn-xs" onClick={() => { setPlayback("any"); setOutput("any"); setWithViewers(false); }}>Clear</button>
+          )}
+        </div>
+      )}
+
+      {grouped && sections.length > 1 && (
+        <nav className="flex items-center gap-1.5 max-sm:-mx-4 max-sm:overflow-x-auto max-sm:px-4 max-sm:pb-1 sm:flex-wrap" aria-label="Jump to analytics">
+          {sections.map((sec) => {
+            const liveN = sec.items.filter(isLive).length;
+            const probN = sec.items.filter(isProblem).length;
+            return (
+              <button key={sec.key} type="button" onClick={() => jumpTo(sec.key)}
+                aria-label={`${sec.title}: ${liveN} live of ${sec.items.length}`}
+                title={`${sec.title}: ${liveN} live of ${sec.items.length}${probN ? `, ${probN} need attention` : ""}`}
+                className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition hover:bg-surface-2 ${probN ? "ring-red-500/50" : "ring-line"}`}>
+                <span className={sec.key === "none" ? "text-muted" : "text-fg"}>{sec.title}</span>{" "}
+                <span className={liveN ? "text-emerald-700 dark:text-emerald-400" : "text-subtle"}>{liveN}</span>
+                <span className="text-subtle">/{sec.items.length}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {user?.can_write && shown.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line bg-surface px-3 py-2" aria-label="Bulk actions">
@@ -351,7 +446,8 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
             {shown.length === streams.length ? "All streams" : `All ${shown.length} shown`}
           </span>
           <StreamSetControls streams={shown} showRestart allLabels
-            label={shown.length === streams.length ? "all streams" : `the ${shown.length} streams shown (${[q && `search "${q}"`, filter !== "all" && filter, group?.name, analyticsFilter !== null && usedAnalytics.find((a) => a.id === analyticsFilter)?.name].filter(Boolean).join(", ")})`} />
+            label={shown.length === streams.length ? "all streams" : `the ${shown.length} streams shown (${[q && `search "${q}"`, filter !== "all" && filter, group?.name, analyticsFilter !== null && usedAnalytics.find((a) => a.id === analyticsFilter)?.name,
+              playback !== "any" && (playback === "once" ? "play once" : "loop"), output !== "any" && output, withViewers && "with viewers"].filter(Boolean).join(", ")})`} />
         </div>
       )}
 
@@ -393,20 +489,29 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
             const open = !!q || !folded.includes(sec.key);
             const liveN = sec.items.filter(isLive).length;
             const probN = sec.items.filter(isProblem).length;
+            const stoppedN = sec.items.length - liveN;
+            const tagN = sec.items.filter(index.viaTag).length;
             return (
-              <section key={sec.key} aria-label={`Streams of ${sec.title}`} className="space-y-3">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line pb-2">
+              <section key={sec.key} id={`streams-${sec.key}`} aria-label={`Streams of ${sec.title}`} className="scroll-mt-[calc(var(--header-h,0px)+0.5rem)] space-y-3">
+                <div className="sticky top-[var(--header-h,0px)] z-10 -mx-1 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-bg/95 px-1 py-2 backdrop-blur">
                   <h2 className="text-[1em]"><button className="flex items-center gap-1.5 font-semibold" onClick={() => toggleFold(sec.key)} aria-expanded={open}>
                     <ChevronIcon className={`h-4 w-4 text-muted transition-transform ${open ? "rotate-90" : ""}`} />{sec.title}
                   </button></h2>
                   {sec.code && <span className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-bold ring-1 ring-inset ${codeTone(sec.code)}`}>{sec.code}</span>}
-                  <span className="text-sm text-muted"><b className={liveN ? "text-emerald-700 dark:text-emerald-400" : "text-fg"}>{liveN}</b> live of {sec.items.length}</span>
+                  <span className="text-sm text-muted"><b className={liveN ? "text-emerald-700 dark:text-emerald-400" : "text-fg"}>{liveN}</b> live of {sec.items.length}
+                    {stoppedN > 0 && <span className="text-subtle"> · {stoppedN} stopped</span>}</span>
                   {probN > 0 && <span className="rounded-full bg-red-500 px-2 text-xs font-semibold text-white">{probN} need attention</span>}
+                  {tagN > 0 && (
+                    <span className="text-xs text-subtle" title="Made with New stream / Add streams / the Library (not from the analytics' video card); listed here because their video is tagged with it">
+                      {tagN} via video tag</span>
+                  )}
                   {sec.link && <Link to={sec.link} className="text-xs text-brand hover:underline">Open analytics</Link>}
+                  {sec.key === "none" && (
+                    <Link to="/library" className="text-xs text-brand hover:underline" title="Tag their videos with an analytics in the Library: the streams move under it">Tag their videos</Link>
+                  )}
                   <div className="ml-auto flex items-center gap-1.5">
                     {user?.can_write && <StreamSetControls streams={sec.items} allLabels showRestart label={`the streams of ${sec.title}`} />}
-                    <StreamsMenu streams={sec.items} name={sec.title} code={sec.code}
-                      analyticsId={sec.key.startsWith("a") ? Number(sec.key.slice(1)) : undefined} />
+                    <StreamsMenu streams={sec.items} name={sec.title} code={sec.code} />
                   </div>
                 </div>
                 {open && body}
@@ -459,6 +564,22 @@ function IconButton({ label, hint, onClick, disabled, tone, children }: {
 const VIEW_KEY = "rig02.streams.view";
 const GROUP_KEY = "rig02.streams.grouped";
 const FOLD_KEY = "rig02.streams.folded";
+const SORT_KEY = "rig02.streams.sort";
+
+const byName = (x: Stream, y: Stream) => x.name.localeCompare(y.name, undefined, { numeric: true, sensitivity: "base" });
+const statusRank = (s: Stream) => (isProblem(s) ? 0 : isLive(s) ? 1 : ON_TRACK.has(s.status) ? 2 : 3);
+const ms = (t: string | null) => (t ? Date.parse(t) || 0 : 0);
+/** Sort orders for the streams list (natural name order first: cam-2 before cam-10). */
+const SORTS = {
+  name: { label: "Name", cmp: byName },
+  status: { label: "Status", cmp: (x: Stream, y: Stream) => statusRank(x) - statusRank(y) || byName(x, y) },
+  newest: { label: "Newest", cmp: (x: Stream, y: Stream) => ms(y.created_at) - ms(x.created_at) || byName(x, y) },
+  viewers: { label: "Most viewers", cmp: (x: Stream, y: Stream) => y.runtime.viewer_count - x.runtime.viewer_count || byName(x, y) },
+  uptime: { label: "Longest running", cmp: (x: Stream, y: Stream) =>
+    (x.status === "RUNNING" ? ms(x.running_since) || Infinity : Infinity) - (y.status === "RUNNING" ? ms(y.running_since) || Infinity : Infinity) || byName(x, y) },
+} as const;
+type SortKey = keyof typeof SORTS;
+const asSort = (v: string | null): SortKey => (v && v in SORTS ? v as SortKey : "name");
 function readPref(k: string): string | null {
   try { return localStorage.getItem(k); } catch { return null; }
 }
@@ -487,6 +608,8 @@ interface CardCtx {
   videoOf: (s: Stream) => Video | null;
   onEdit?: (s: Stream | Stream[]) => void;
   onAdd?: (videoId: number) => void;
+  /** a sort other than by name is chosen: tiles and their streams keep that order */
+  sorted?: boolean;
 }
 
 /** "Up 3m 34s" for a running stream, "last ran 7h ago" for a stopped one. */
@@ -578,8 +701,12 @@ function VideoTiles({ streams, c }: { streams: Stream[]; c: CardCtx }) {
   }
   const tiles = [...by.entries()].map(([k, items]) => {
     const v = c.videoOf(items[0]);
-    return { key: k, video: v, title: v?.filename ?? items[0].source_rel_path.split("/").pop() ?? items[0].source_rel_path, items };
-  }).sort((x, y) => x.title.localeCompare(y.title, undefined, { numeric: true, sensitivity: "base" }));
+    // by name: live streams first, then stopped / finished ones (each in name order); another sort keeps its order
+    const ordered = c.sorted ? items : [...items.filter(isLive), ...items.filter((s) => !isLive(s))];
+    return { key: k, video: v, title: v?.filename ?? items[0].source_rel_path.split("/").pop() ?? items[0].source_rel_path, items: ordered };
+  });
+  // by name: tiles in video-name order; another sort: in the order of their first stream (Map keeps insertion order)
+  if (!c.sorted) tiles.sort((x, y) => x.title.localeCompare(y.title, undefined, { numeric: true, sensitivity: "base" }));
   return (
     <div className="grid items-start gap-3 xl:grid-cols-2 2xl:grid-cols-3">
       {tiles.map((t) => <VideoTile key={t.key} video={t.video} title={t.title} streams={t.items} c={c} />)}
@@ -638,7 +765,7 @@ function VideoTile({ video, title, streams, c }: { video: Video | null; title: s
       </ul>
       {streams.length > TILE_LIMIT && (
         <button className="w-full border-t border-line py-1.5 text-xs font-medium text-brand hover:bg-surface-2" onClick={() => setShowAll(!showAll)}>
-          {showAll ? "Show fewer" : `Show all ${streams.length} streams`}
+          {showAll ? "Show fewer" : `Show all ${streams.length} streams (${streams.length - TILE_LIMIT} more)`}
         </button>
       )}
     </div>
@@ -709,6 +836,7 @@ function StreamRowsTable({ streams, c }: { streams: Stream[]; c: CardCtx }) {
             <th className="px-3 py-2 font-semibold">Status</th>
             {showAnalytics && <th className="hidden px-3 py-2 font-semibold lg:table-cell">Analytics</th>}
             <th className="hidden px-3 py-2 font-semibold md:table-cell">Video</th>
+            <th className="hidden px-3 py-2 font-semibold lg:table-cell">Plays</th>
             <th className="px-3 py-2 text-right font-semibold" title="RTSP readers now">Viewers</th>
             <th className="hidden px-3 py-2 font-semibold sm:table-cell">Time</th>
             <th className="px-3 py-2 font-semibold"><span className="sr-only">Actions</span></th>
@@ -747,6 +875,8 @@ function StreamRowsTable({ streams, c }: { streams: Stream[]; c: CardCtx }) {
                   </td>
                 )}
                 <td className="hidden max-w-[16rem] truncate px-3 py-2 text-xs text-muted md:table-cell">{s.source_rel_path}</td>
+                <td className="hidden whitespace-nowrap px-3 py-2 font-mono text-xs text-muted lg:table-cell" title="Start → end in the video, and loop or play once">
+                  {s.playback_mode === "loop" ? "loop · " : "once · "}{playText(s)}</td>
                 <td className="px-3 py-2 text-right tabular-nums" title={readersTitle(s)} data-testid="viewers">{c.mediamtxDown ? "?" : s.runtime.viewer_count}</td>
                 <td className="hidden whitespace-nowrap px-3 py-2 text-xs text-muted sm:table-cell">{upText(s, c.now)}</td>
                 <td className="px-3 py-2"><div className="flex justify-end"><Actions s={s} c={c} /></div></td>

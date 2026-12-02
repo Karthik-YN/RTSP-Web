@@ -36,16 +36,36 @@ export function Section({ title, aside, children, testId }: {
   );
 }
 
-/** "?" next to a label: the explanation on hover, keyboard focus or tap. */
+/**
+ * "?" next to a label: the explanation on hover, keyboard focus or tap. It closes when the pointer leaves,
+ * on Escape, on a click anywhere else, or when focus moves on, so it never stays over the fields below it.
+ */
 export function Hint({ children, label = "More information" }: { children: ReactNode; label?: string }) {
+  const [hover, setHover] = useState(false);
+  const [pinned, setPinned] = useState(false); // tapped / clicked / keyboard focus
+  const box = useRef<HTMLSpanElement>(null);
+  const tipId = useId();
+  const open = hover || pinned;
+  useEffect(() => {
+    if (!pinned) return;
+    const away = (e: Event) => { if (!box.current?.contains(e.target as Node)) setPinned(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { setPinned(false); setHover(false); } };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", esc); };
+  }, [pinned]);
   return (
-    <span className="group relative inline-flex align-middle">
-      <button type="button" aria-label={label}
+    <span ref={box} className="relative inline-flex align-middle"
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => { setHover(false); setPinned(false); }}>
+      <button type="button" aria-label={label} aria-describedby={open ? tipId : undefined} aria-expanded={open}
+        onClick={(e) => { e.preventDefault(); setPinned((p) => !p); }}
+        onKeyUp={(e) => { if (e.key === "Tab") setPinned(true); }}
+        onBlur={() => setPinned(false)}
         className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-line text-[10px] font-semibold leading-none text-muted hover:border-brand hover:text-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">
         ?
       </button>
-      <span role="tooltip"
-        className="pointer-events-none invisible absolute left-1/2 top-full z-30 mt-1.5 w-64 -translate-x-1/2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-normal normal-case leading-relaxed tracking-normal text-slate-100 opacity-0 shadow-pop transition-opacity group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100">
+      <span role="tooltip" id={tipId}
+        className={`pointer-events-none absolute left-1/2 top-full z-30 mt-1.5 w-64 -translate-x-1/2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-normal normal-case leading-relaxed tracking-normal text-slate-100 shadow-pop transition-opacity ${open ? "visible opacity-100" : "invisible opacity-0"}`}>
         {children}
       </span>
     </span>

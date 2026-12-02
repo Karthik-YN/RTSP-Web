@@ -2,6 +2,23 @@
 
 Phases 1–11 were built on the branch `feature/live-preview-and-launcher`; Phase 12 on `rig02-phase12-ux-naming-clock`, merged into `main` of the GitHub repository (PR #1, 2026-11-23).
 
+## 2026-12-02: Streams page easier to find things in
+- **Streams under the right analytics**: a stream belongs to the analytics of the video card it was made from, else to the analytics its video is tagged with. Before, a stream made with New stream, Add streams or the Library showed under "Not in any analytics" even when its video was tagged (VehicleALPR showed 12 streams, 2 of them live; it now shows all 19). The same rule counts streams on the Overview and on each analytics page (its video cards list those streams too, and Start all / Stop all act on them). Section headers say how many are "via video tag".
+- **Jump to an analytics**: a row of chips (name, live / total) at the top; a click scrolls to that section. Section headers stay at the top while scrolling and also show how many are stopped. **Collapse all / Expand all**.
+- **Sort**: name (as before), status (needing attention and live first), newest, most viewers, longest running. The choice is kept per browser.
+- **More filters**: loop or play once, stream copy or transcoding, only streams with viewers. The analytics list shows each one's stream count.
+- **Search** also finds streams by analytics name or code.
+- **Links keep the view**: search, filters and sort are in the page address (e.g. `/streams?analytics=4&filter=live&sort=viewers`).
+- In a video's tile, live streams come first (by name), then stopped and finished ones. "Show all" says how many more. The table has a "Plays" column (loop / once and the range).
+- "Not in any analytics" has a "Tag their videos" link to the Library. Its Copy RTSP URLs copies the streams listed in that section.
+
+## 2026-12-02: Fixes (menus, help boxes, Loop / Play once)
+- **⋯ menus** open on top of the page instead of inside the card, so a card's edge no longer cuts them off; near the bottom of the window they open upwards.
+- **"?" help boxes** in the stream form close when the pointer leaves, on Escape, or on a click anywhere else; they no longer stay over the fields after a click.
+- **Loop / Play once**: a new stream starts with the choice last made in a new-stream form on that browser (Loop the very first time), so choosing Play once sticks for the next stream too. The form says what each choice does. Existing streams keep their own setting.
+- **Library**: a snapshot's name-and-details overlay no longer stays over the picture after a click (it still shows on hover and keyboard focus).
+- **Clock page** fits a phone screen (no sideways scroll).
+
 ## 2026-12-01: One tile per video, camera counts, settings on start
 - **Streams**: cards are one tile per video (thumbnail, size, fps, length, analytics), listing every stream that plays it with its own Start / Stop / Restart, what it plays (start → end, loop or once), viewers and URL. Each tile has Start all / Stop all / Restart all for that video's streams and **Add streams**. More than 8 streams fold behind "Show all".
 - **How many cameras**: the New stream form has a "How many cameras" dropdown (1–64). With more than one, the name is a prefix (`sim_1`, `sim_2`, …, skipping names in use); the form refuses more than the server's free capacity and lists every new URL with "Copy all".

@@ -11,7 +11,7 @@ import {
 } from "../components/common";
 import { isVideoFile, useUploads } from "../components/UploadQueue";
 import { codeTone } from "../components/Naming";
-import { canControl, queueText } from "../components/StreamsTable";
+import { canControl, isProblem, queueText } from "../components/StreamsTable";
 import { StreamSetControls } from "../components/BulkControls";
 import { useCreateStream, useEditStream } from "../components/AppShell";
 import { GoButton, leadText } from "../components/LeadIn";
@@ -28,7 +28,7 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").repla
 export function AnalyticsPage() {
   const addr = useRtspAddress();
   const id = Number(useParams().id);
-  const { user, refreshAnalytics, refreshStreams, refreshVideos } = useRig();
+  const { user, refreshAnalytics, refreshStreams, refreshVideos, streams: rigStreams } = useRig();
   const toast = useToast();
   const { enqueue } = useUploads();
   const { data, error, loading, refresh } = usePolling(() => api.analytics(id), 2000, [id]);
@@ -37,6 +37,19 @@ export function AnalyticsPage() {
   const [over, setOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const changed = () => { refresh(); refreshAnalytics(); refreshStreams(); refreshVideos(); };
+  // streams of this analytics' videos made elsewhere (no card): counted here too, as on the Streams page
+  const viaVideo = useMemo(() => {
+    if (!data || !rigStreams) return [];
+    const ids = new Set(data.slots.flatMap((sl) => sl.streams.map((x) => x.id)));
+    const vids = new Set(data.slots.map((sl) => sl.video?.id).filter((x): x is number => x != null));
+    return rigStreams.filter((x) => x.slot_id == null && x.video_id != null && vids.has(x.video_id) && !ids.has(x.id));
+  }, [data, rigStreams]);
+  const totals = data ? {
+    streams: data.streams + viaVideo.length,
+    running: data.running + viaVideo.filter((x) => x.status === "RUNNING").length,
+    viewers: data.viewers + viaVideo.reduce((n, x) => n + (x.runtime?.viewer_count ?? 0), 0),
+    problems: data.problems + viaVideo.filter(isProblem).length,
+  } : null;
   // the old "Streams" tab: its streams are started/stopped on the Streams page now
   const [params] = useSearchParams();
   const oldStreamsTab = params.get("tab") === "streams";
@@ -107,15 +120,15 @@ export function AnalyticsPage() {
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Stat label="Videos" value={data.slots.length} />
-        <Stat label="Streams" value={data.streams} />
-        <Stat label="Live" value={data.running} tone={data.running ? "ok" : undefined} />
-        <Stat label="Viewers" value={data.viewers} />
-        {data.problems > 0 && <Stat label="Need attention" value={data.problems} tone="bad" />}
+        <Stat label="Streams" value={totals!.streams} />
+        <Stat label="Live" value={totals!.running} tone={totals!.running ? "ok" : undefined} />
+        <Stat label="Viewers" value={totals!.viewers} />
+        {totals!.problems > 0 && <Stat label="Need attention" value={totals!.problems} tone="bad" />}
         <div className="ml-auto flex flex-wrap gap-2">
           <Link className="btn-secondary" to={`/library?analytics=${data.id}`} title="The library, showing only this analytics' videos">
             <FilmIcon /> In library
           </Link>
-          {data.streams > 0 && (
+          {totals!.streams > 0 && (
             <Link className="btn-secondary" to={`/streams?analytics=${data.id}`} title={`Start, stop or restart the streams of ${data.name}`}>
               <CameraIcon /> Manage streams
             </Link>
@@ -249,11 +262,16 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
   const { config, streams: allStreams, user } = useRig();
   const editStreams = useEditStream();
   // the same streams from the app-wide list (fresher, and what Start all / Stop all act on)
+  // also the streams of this card's video made elsewhere (New stream, Add streams, the Library): they have no card,
+  // and belong to every analytics their video is tagged with (lib/streamAnalytics)
   const slotStreams = useMemo(() => {
     const ids = new Set(slot.streams.map((s) => s.id));
+    const vid = slot.video?.id;
     const fresh = (allStreams ?? []).filter((s) => ids.has(s.id));
-    return fresh.length === ids.size ? fresh : slot.streams;
-  }, [slot.streams, allStreams]);
+    const linked = fresh.length === ids.size ? fresh : slot.streams;
+    const viaVideo = vid == null ? [] : (allStreams ?? []).filter((s) => s.slot_id == null && s.video_id === vid && !ids.has(s.id));
+    return [...linked, ...viaVideo];
+  }, [slot.streams, slot.video, allStreams]);
   const controllable = slotStreams.filter((s) => canControl(s, user));
   const fileInput = useRef<HTMLInputElement>(null);
   const [dialog, setDialog] = useState<null | "edit" | "pick" | "remove">(null);
@@ -355,11 +373,11 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
         </div>
 
         {/* streams */}
-        {slot.streams.length > 0 && (
+        {slotStreams.length > 0 && (
           <>
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold uppercase tracking-wide text-subtle">
-                {slot.streams.length} stream{slot.streams.length === 1 ? "" : "s"}
+                {slotStreams.length} stream{slotStreams.length === 1 ? "" : "s"}
               </span>
               <Link to={`/streams?analytics=${slot.analytics_id}`} className="ml-auto text-xs text-brand hover:underline"
                 title="Each stream's own Start / Stop / Restart and settings are on the Streams page">Manage on Streams →</Link>
@@ -371,7 +389,7 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
               </div>
             )}
             <ul className="divide-y divide-line rounded-lg border border-line">
-              {slot.streams.map((s) => <StreamRow key={s.id} s={s} canWrite={canWrite} onChanged={onChanged} />)}
+              {slotStreams.map((s) => <StreamRow key={s.id} s={s} canWrite={canWrite} onChanged={onChanged} />)}
             </ul>
           </>
         )}

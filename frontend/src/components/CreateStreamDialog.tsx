@@ -214,6 +214,14 @@ export function ClipperButton({ videoId, start, end, builtIn }: {
 /** Settings that only apply at the next start (no restart of a live stream). */
 const LEAD_KEYS = new Set(["lead_in_mode", "lead_in_s", "hold_max_s", "clear_hold_max"]);
 
+const MODE_KEY = "rtsp.newStream.playback";
+function lastMode(): "loop" | "once" {
+  try { return localStorage.getItem(MODE_KEY) === "once" ? "once" : "loop"; } catch { return "loop"; }
+}
+function rememberMode(m: "loop" | "once") {
+  try { localStorage.setItem(MODE_KEY, m); } catch { /* private mode: nothing to remember */ }
+}
+
 /** How many streams (simulated cameras) one "New stream" can make at once. */
 export const STREAM_COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64];
 
@@ -272,7 +280,9 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
   const [count, setCount] = useState(1);
   const [start, setStart] = useState(edit ? (edit.start_offset_s > 0 ? formatTime(edit.start_offset_s, true) : "") : template?.start ?? "");
   const [end, setEnd] = useState(edit ? (edit.end_offset_s !== null ? formatTime(edit.end_offset_s, true) : "") : template?.end ?? "");
-  const [mode, setMode] = useState<"loop" | "once">(edit?.playback_mode ?? template?.mode ?? "loop");
+  // a new stream starts with the playback last chosen in a new-stream form on this browser (Loop the first time)
+  const [mode, setModeState] = useState<"loop" | "once">(edit?.playback_mode ?? template?.mode ?? lastMode());
+  const setMode = (m: "loop" | "once") => { setModeState(m); if (!edit) rememberMode(m); };
   const [forceTranscode, setForceTranscode] = useState(edit ? !!edit.force_transcode : template?.forceTranscode ?? false);
   // same size as the file: no scaling unless asked
   const [outputSize, setOutputSize] = useState<string>(edit?.output_size ?? "original");
@@ -706,7 +716,9 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
               <Segmented name="create-mode" ariaLabel="Playback" value={mode} onChange={setMode}
                 options={[{ value: "loop", label: <span className="inline-flex items-center gap-1.5"><LoopIcon className="h-3.5 w-3.5" /> Loop</span> },
                   { value: "once", label: "Play once" }]} />
-              <span className="text-xs text-subtle">Speed 1× (fixed)</span>
+              <span className="text-xs text-subtle">
+                {mode === "loop" ? "Plays the range again and again, forever" : "Plays the range one time, then the stream ends"} · speed 1× (fixed)
+              </span>
             </div>
           </Section>
 

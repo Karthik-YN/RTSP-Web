@@ -414,6 +414,39 @@ describe("Streams", () => {
     expect(made.every((w) => w.body.video_id === 2)).toBe(true);
   });
 
+  it("Play once is sent as chosen, and the next new stream starts on Play once too", async () => {
+    const u = userEvent.setup();
+    await open("/streams");
+    let tile = await screen.findByRole("group", { name: /^Video old\.mp4/ });
+    await u.click(within(tile).getByRole("button", { name: /Add streams/ }));
+    let dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("radio", { name: /Loop/ })).toBeChecked(); // first time: Loop, as before
+    await u.click(within(dialog).getByRole("radio", { name: "Play once" }));
+    expect(within(dialog).getByText(/Plays the range one time/)).toBeInTheDocument();
+    const go = screen.getByRole("button", { name: "Create & start" });
+    await waitFor(() => expect(go).toBeEnabled());
+    await u.click(go);
+    await waitFor(() => expect(writes.find((w) => w.path === "/api/streams")?.body.mode).toBe("once"));
+    await u.click(await screen.findByRole("button", { name: "Done" }));
+    tile = await screen.findByRole("group", { name: /^Video old\.mp4/ });
+    await u.click(within(tile).getByRole("button", { name: /Add streams/ }));
+    dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("radio", { name: "Play once" })).toBeChecked();
+  });
+
+  it("a stream's ⋯ menu is drawn on top of the page, so the card's edge can't cut it off", async () => {
+    const u = userEvent.setup();
+    await open("/streams");
+    const line = await screen.findByRole("article", { name: "Stream ALPR_2, STOPPED" });
+    await u.click(within(line).getByRole("button", { name: "More actions for ALPR_2" }));
+    const menu = await screen.findByRole("menu");
+    expect(line.contains(menu)).toBe(false);
+    expect(menu.parentElement).toBe(document.body);
+    expect(within(menu).getByRole("menuitem", { name: /Settings/ })).toBeInTheDocument();
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
   it("New stream with Start now off creates the streams stopped (as the old analytics form allowed)", async () => {
     const u = userEvent.setup();
     await open("/streams");
@@ -554,5 +587,83 @@ describe("Streams", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await act(async () => { await u.keyboard("n"); });
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+});
+
+// ------------------------------------------------------------------ streams: grouping, sort, filters
+describe("Streams page: which analytics, sort and filters", () => {
+  /** a stream made with New stream (no card) from the ALPR-tagged video, playing once, with 2 viewers */
+  const addLoose = () => {
+    const s = stream(4, "toll_s2", "RUNNING", null, 1);
+    s.playback_mode = "once";
+    s.runtime.viewer_count = 2;
+    streams.push(s);
+  };
+
+  it("a stream whose video is tagged is listed under that analytics, not under 'Not in any analytics'", async () => {
+    addLoose();
+    await open("/streams");
+    const alpr = await screen.findByRole("region", { name: "Streams of VehicleALPR" });
+    expect(within(alpr).getByRole("article", { name: "Stream toll_s2, RUNNING" })).toBeInTheDocument();
+    expect(within(alpr).getByText("1 via video tag")).toBeInTheDocument();
+    expect(alpr.textContent).toMatch(/2 live of 3 · 1 stopped/);
+    const none = screen.getByRole("region", { name: "Streams of Not in any analytics" });
+    expect(within(none).queryByRole("article", { name: /toll_s2/ })).toBeNull();
+    expect(within(none).getByRole("article", { name: "Stream old_cam, STOPPED" })).toBeInTheDocument();
+    // jump chips with live / total per analytics
+    const jump = screen.getByRole("navigation", { name: "Jump to analytics" });
+    expect(within(jump).getByRole("button", { name: "VehicleALPR: 2 live of 3" })).toBeInTheDocument();
+  });
+
+  it("the analytics filter and the analytics page count it too", async () => {
+    addLoose();
+    await open("/streams?analytics=4");
+    expect(await screen.findByRole("article", { name: "Stream toll_s2, RUNNING" })).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: /old_cam/ })).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Filter by analytics" })).toHaveDisplayValue("VehicleALPR (3)");
+  });
+
+  it("the analytics page's video card lists the stream made elsewhere, and its totals include it", async () => {
+    addLoose();
+    await open("/analytics/4");
+    expect(await screen.findByText("3 streams")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "toll_s2" })).toBeInTheDocument();
+  });
+
+  it("search finds streams by analytics name; sort and filters go into the address", async () => {
+    const u = userEvent.setup();
+    addLoose();
+    await open("/streams");
+    await screen.findByRole("article", { name: "Stream toll_s2, RUNNING" });
+    await u.type(screen.getByRole("textbox", { name: "Search streams" }), "vehiclealpr");
+    expect(screen.queryByRole("article", { name: /old_cam/ })).toBeNull();
+    expect(screen.getAllByRole("article", { name: /^Stream / })).toHaveLength(3);
+    await u.clear(screen.getByRole("textbox", { name: "Search streams" }));
+
+    await u.selectOptions(screen.getByRole("combobox", { name: "Sort streams" }), "viewers");
+    expect(screen.getAllByRole("article", { name: /^Stream / })[0]).toHaveAccessibleName("Stream toll_s2, RUNNING");
+    await waitFor(() => expect(window.location.search).toContain("sort=viewers"));
+
+    await u.click(screen.getByRole("button", { name: /More filters/ }));
+    await u.click(within(screen.getByRole("radiogroup", { name: "Playback" })).getByRole("radio", { name: "Play once" }));
+    expect(screen.getAllByRole("article", { name: /^Stream / })).toHaveLength(1);
+    await waitFor(() => expect(window.location.search).toContain("mode=once"));
+    expect(screen.getByRole("button", { name: /More filters \(1\)/ })).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getAllByRole("article", { name: /^Stream / })).toHaveLength(4);
+  });
+
+  it("a link with filters opens the same view; Collapse all folds every section", async () => {
+    const u = userEvent.setup();
+    addLoose();
+    await open("/streams?viewers=1");
+    expect(await screen.findByRole("article", { name: "Stream toll_s2, RUNNING" })).toBeInTheDocument();
+    expect(screen.getAllByRole("article", { name: /^Stream / })).toHaveLength(1);
+    await u.click(screen.getByRole("checkbox", { name: "Only streams with viewers" }));
+    expect(screen.getAllByRole("article", { name: /^Stream / })).toHaveLength(4);
+    await u.click(screen.getByRole("button", { name: "Collapse all" }));
+    expect(screen.queryAllByRole("article", { name: /^Stream / })).toHaveLength(0);
+    await u.click(screen.getByRole("button", { name: "Expand all" }));
+    expect(screen.getAllByRole("article", { name: /^Stream / })).toHaveLength(4);
   });
 });
