@@ -78,6 +78,7 @@ class PublishPlan:
     input_path: Path | None = None
     # Server clock on every frame ("IST" | "UTC"); None = no clock. Only for transcoded streams.
     clock_tz: str | None = None
+    resume_s: float = 0.0  # play once continued after a failure: seconds of the segment skipped (already played)
 
     @property
     def period_s(self) -> float:

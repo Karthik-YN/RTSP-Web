@@ -107,6 +107,10 @@ class Runtime:
     slate_up: asyncio.Event | None = None  # set once the slate is on the URL
     begun_mono: float | None = None  # when the user (or recovery) asked for the start: queue order
     batch: "SyncBatch | None" = None  # started together with other streams (see start_together)
+    # Play once: media seconds of the segment already played before a publisher failure, so the
+    # retry continues from there instead of replaying the segment from its start (which looked
+    # like Loop). Reset by every user start / restart / config change (_begin).
+    resume_s: float = 0.0
 
 
 @dataclass(eq=False)
@@ -676,6 +680,7 @@ class StreamSupervisor:
         mode = row.lead_in_mode or "none"
         self._cancel_lead(rt)
         rt.begun_mono = time.monotonic()
+        rt.resume_s = 0.0
         if mode == "hold" and rt.batch is not None:  # waits for its own viewer: not part of the batch
             self.batch_drop(rt.batch, rt.stream_id)
         if mode == "none":
@@ -844,6 +849,12 @@ class StreamSupervisor:
             clock_tz=(cfg.get("clock_tz") or "IST") if cfg.get("clock") and row.output_mode == compatibility.TRANSCODE else None,
         )
         plan.entries = loop_entries(plan.period_s, self.s) if row.playback_mode == "loop" else 1
+        rt = self.runtimes.get(row.id)
+        resume = rt.resume_s if rt is not None and row.playback_mode == "once" else 0.0
+        if resume > 0:  # play once after a failure: continue where it stopped (see Runtime.resume_s)
+            plan.inpoint_abs += resume
+            plan.duration_s = max(0.001, plan.duration_s - resume)
+            plan.resume_s = resume
         link = source_link(plan.playlist_path, path)
         if plan.clock_tz:
             write_clock_text(plan)
@@ -1128,8 +1139,25 @@ class StreamSupervisor:
                 return
             err = rt.sink.last_error() or "MediaMTX never reported the path as ready"
             rt.sink.write(f"publisher not ready after {self.s.startup_timeout_s:.0f}s; restarting", "rtspm")
+            self._note_played(rt, pub)
             await self._stop_process(rt, StreamStatus.RESTARTING, "startup timeout")
             await self._handle_failure(rt, f"Startup timeout: {err}")
+
+    def _note_played(self, rt: Runtime, pub: PublisherProcess) -> None:
+        """A play-once publisher stopped part-way: remember how far the segment got. Caller holds rt.lock."""
+        if rt.plan is None or rt.plan.mode != "once":
+            return
+        pub.refresh()
+        played = max(0.0, pub.progress.out_time_s)
+        if played > 0:
+            rt.resume_s = round(rt.plan.resume_s + played, 3)
+            rt.sink.write(f"play once: {rt.resume_s:.1f}s of the segment played; a retry continues from there",
+                          "rtspm")
+
+    def _once_left(self, rt: Runtime, row: Stream) -> float:
+        """Seconds of a play-once segment still to play after a failure."""
+        total = float((row.config_json or {}).get("period_s") or 0.0)
+        return total - rt.resume_s
 
     async def _watch_exit(self, rt: Runtime, pub: PublisherProcess) -> None:
         rc = await pub.wait()
@@ -1146,7 +1174,10 @@ class StreamSupervisor:
             if row.desired_state != DesiredState.RUNNING:
                 self._update(rt.stream_id, status=StreamStatus.STOPPED, pid=None, running_since=None)
                 return
-            if rc == 0 and row.playback_mode == "once":
+            if row.playback_mode == "once" and rc != 0:
+                self._note_played(rt, pub)
+            if row.playback_mode == "once" and (rc == 0 or (rt.resume_s > 0 and self._once_left(rt, row) < 1.0)):
+                rt.resume_s = 0.0
                 self._update(rt.stream_id, status=StreamStatus.COMPLETED, desired_state=DesiredState.STOPPED,
                              status_detail="Played to the end of the segment", pid=None, running_since=None,
                              last_stop_at=utcnow())
@@ -1328,6 +1359,7 @@ class StreamSupervisor:
                     rt.sink.write("publisher alive but RTSP path not ready; restarting publisher", "rtspm")
                     self.events.add("stream.stalled", "path not ready while publisher alive; restarting",
                                     level="WARNING", stream_id=rt.stream_id, stream_name=rt.plan.name)
+                    self._note_played(rt, pub)
                     await self._stop_process(rt, StreamStatus.RESTARTING, "stalled")
                     await self._handle_failure(rt, "Publisher stalled (RTSP path not ready)")
 
@@ -1631,7 +1663,7 @@ class StreamSupervisor:
             "process": proc_stats,
             "loop_count": loops if row.playback_mode == "loop" else 0,
             "loop_period_s": rt.plan.period_s if rt and rt.plan else (row.config_json or {}).get("period_s"),
-            "playback_position_s": (row.effective_start_s + (pub.progress.out_time_now() % rt.plan.period_s))
+            "playback_position_s": (row.effective_start_s + rt.plan.resume_s + (pub.progress.out_time_now() % rt.plan.period_s))
             if pub and rt and rt.plan and rt.plan.period_s > 0 else None,
             "waiting_for_mediamtx": bool(rt and rt.waiting_for_mediamtx),
             "consecutive_failures": rt.failures if rt else 0,
