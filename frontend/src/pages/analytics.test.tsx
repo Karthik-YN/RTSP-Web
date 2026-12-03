@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { quickHash } from "../lib/contentHash";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -233,19 +233,46 @@ describe("Library and analytics", () => {
     expect(filterByAnalytics([linked, other], "none").map((v) => v.id)).toEqual([8]);
   });
 
-  it("adds a video to the chosen analytics; ones it is already in are fixed", async () => {
+  it("adds a video to the chosen analytics", async () => {
     mockFetch({ "/api/analytics/assign": { created: [{ slot_id: 30, analytics_id: 21, analytics_name: "PPE", video_id: 7 }], skipped: 0 } });
     const onDone = vi.fn();
     const u = userEvent.setup();
     wrap(<AssignDialog videos={[linked]} tree={tree} onClose={() => {}} onDone={onDone} />);
-    const anpr = screen.getByRole("checkbox", { name: /videoANPR/ });
-    expect(anpr).toBeChecked();
-    expect(anpr).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: /videoANPR/ })).toBeChecked();
     expect(screen.getByRole("button", { name: /Add to/ })).toBeDisabled();
     await u.click(screen.getByRole("checkbox", { name: /PPE/ }));
     await u.click(screen.getByRole("button", { name: /Add to 1 analytics/ }));
-    await waitFor(() => expect(onDone).toHaveBeenCalledWith(["PPE"], 1));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(["PPE"], 1, []));
     expect(posts("/api/analytics/assign")).toEqual([{ video_ids: [7], analytics_ids: [21] }]);
+  });
+
+  it("unticking an analytics the video is in takes it out (its card is removed)", async () => {
+    mockFetch({ "/api/streams": [] });
+    const onDone = vi.fn();
+    const u = userEvent.setup();
+    wrap(<AssignDialog videos={[linked]} tree={tree} onClose={() => {}} onDone={onDone} />);
+    await u.click(screen.getByRole("checkbox", { name: /videoANPR/ }));
+    expect(screen.getByText("(will be removed)")).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: "Remove from 1 analytics" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith([], 0, ["videoANPR"]));
+    const calls = (globalThis.fetch as unknown as { mock: { calls: [string, RequestInit?][] } }).mock.calls;
+    expect(calls.filter(([, init]) => init?.method === "DELETE").map(([u2]) => String(u2))).toEqual(["/api/analytics/slots/5"]);
+    expect(posts("/api/analytics/assign")).toEqual([]);
+  });
+
+  it("a card with streams cannot be removed from here, and a copy's inherited analytics is fixed", async () => {
+    mockFetch({ "/api/streams": [{ ...stream, slot_id: 5 }] });
+    const copy = { ...video, id: 9, filename: "x (720p).mp4", copy_of: 7,
+      analytics: [{ id: 21, name: "PPE", slot_id: null, via: 7, via_name: "x.mp4" }] } as unknown as Video;
+    wrap(<AssignDialog videos={[linked]} tree={tree} onClose={() => {}} onDone={() => {}} />);
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: /videoANPR/ })).toBeDisabled());
+    expect(screen.getByText("(in, 1 stream)")).toBeInTheDocument();
+    cleanup();
+    wrap(<AssignDialog videos={[copy]} tree={tree} onClose={() => {}} onDone={() => {}} />);
+    const ppe = screen.getByRole("checkbox", { name: /PPE/ });
+    expect(ppe).toBeChecked();
+    expect(ppe).toBeDisabled();
+    expect(screen.getByText("(via original)")).toBeInTheDocument();
   });
 
   it("links only the suggestions left ticked", async () => {

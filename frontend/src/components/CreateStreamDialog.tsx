@@ -293,6 +293,8 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
   // a new stream starts with the playback last chosen in a new-stream form on this browser (Loop the first time)
   const [mode, setModeState] = useState<"loop" | "once">(edit?.playback_mode ?? template?.mode ?? lastMode());
   const setMode = (m: "loop" | "once") => { setModeState(m); if (!edit) rememberMode(m); };
+  const loops = many ? many.filter((x) => x.playback_mode === "loop").length : 0;
+  const mixedModes = !!many && loops > 0 && loops < many.length;
   const [forceTranscode, setForceTranscode] = useState(edit ? !!edit.force_transcode : template?.forceTranscode ?? false);
   // same size as the file: no scaling unless asked
   const [outputSize, setOutputSize] = useState<string>(edit?.output_size ?? "original");
@@ -392,7 +394,9 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
     if (Math.abs((st.seconds ?? 0) - edit.start_offset_s) > 0.0005) c.start = start.trim() || "0";
     if (en.seconds === null && edit.end_offset_s !== null) c.clear_end = true;
     else if (en.seconds !== null && (edit.end_offset_s === null || Math.abs(en.seconds - edit.end_offset_s) > 0.0005)) c.end = end.trim();
-    if (mode !== edit.playback_mode) c.mode = mode;
+    // several streams that differ (some loop, some play once): the form shows one choice, so it applies to all of them
+    // (before, a choice equal to the first stream's was not sent, and the others kept looping)
+    if (mode !== edit.playback_mode || mixedModes) c.mode = mode;
     if (forceTranscode !== !!edit.force_transcode) c.force_transcode = forceTranscode;
     if (outputSize !== (edit.output_size ?? "original")) c.output_size = outputSize;
     if (config.features?.includes("clock_overlay") && (clock.on !== !!edit.clock || (clock.on && clock.tz !== (edit.clock_tz ?? "IST")))) {
@@ -405,7 +409,7 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
       if (lb.hold_max_s != null) c.hold_max_s = lb.hold_max_s; else c.clear_hold_max = true;
     }
     return c;
-  }, [edit, many, video, name, st.seconds, start, en.seconds, end, mode, forceTranscode, outputSize, clock.on, clock.tz, lead, initialLead, config.features]);
+  }, [edit, many, mixedModes, video, name, st.seconds, start, en.seconds, end, mode, forceTranscode, outputSize, clock.on, clock.tz, lead, initialLead, config.features]);
   const changed = Object.keys(changes).length > 0;
 
   /** Editing: save the changes, then (`andStart`) start the stopped stream. */
@@ -748,6 +752,11 @@ export function CreateStreamDialog({ videos, streams, config, initialVideoId, te
                 {mode === "loop" ? "Plays the range again and again, forever" : "Plays the range one time, then the stream ends"} · speed 1× (fixed)
               </span>
             </div>
+            {mixedModes && (
+              <p className="text-xs font-medium text-amber-800 dark:text-amber-300" data-testid="mixed-modes">
+                These streams differ now ({loops} loop, {many!.length - loops} play once): all {many!.length} will be set to {mode === "loop" ? "Loop" : "Play once"}.
+              </p>
+            )}
           </Section>
 
           <Section title="Output">

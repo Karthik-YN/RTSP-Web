@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { api, ApiError } from "../services/api";
 import type { AnalyticsCategory, AnalyticsSuggestion, Video } from "../types/api";
 import { ErrorBox, Modal, Spinner, useToast } from "./common";
-import { useRigPick } from "../hooks/useRigData";
+import { useRig, useRigPick } from "../hooks/useRigData";
 import { TagIcon } from "./icons";
 
 import type { AnalyticsFilter } from "../lib/libraryFilters";
@@ -33,45 +33,68 @@ export function AnalyticsFilterSelect({ value, onChange, tree }: {
   );
 }
 
-/** Pick analytics for one or more videos. Analytics every chosen video is already in are ticked and fixed. */
+/**
+ * Add videos to analytics, or take them out: tick to add, untick an analytics they are in to remove it (its video
+ * card goes; the video stays in the library). A card that still has streams is not removed (delete or move its
+ * streams first), and a tag a converted copy inherits from its original is changed on the original.
+ */
 export function AssignDialog({ videos, tree, onClose, onDone }: {
   videos: Video[]; tree: AnalyticsCategory[]; onClose: () => void;
-  /** names of the analytics that got new links, and how many links were added */
-  onDone: (added: string[], links: number) => void;
+  /** names of the analytics that got new links, how many links were added, and the analytics removed */
+  onDone: (added: string[], links: number, removed?: string[]) => void;
 }) {
-  const have = useMemo(() => {
-    const counts = new Map<number, number>();
-    for (const v of videos) for (const a of v.analytics ?? []) counts.set(a.id, (counts.get(a.id) ?? 0) + 1);
+  const { streams: rigStreams } = useRig();
+  const streams = Array.isArray(rigStreams) ? rigStreams : [];
+  const info = useMemo(() => {
+    const own = new Map<number, number>();
+    const via = new Map<number, string>();
+    const cards = new Map<number, number[]>(); // analytics -> card ids of these videos
+    for (const v of videos) {
+      for (const a of (v.analytics ?? []).filter((x, i, xs) => xs.findIndex((y) => y.id === x.id && !!y.via === !!x.via) === i)) {
+        if (a.via) { via.set(a.id, a.via_name ?? "its original"); continue; }
+        own.set(a.id, (own.get(a.id) ?? 0) + 1);
+        if (a.slot_id != null) cards.set(a.id, [...(cards.get(a.id) ?? []), a.slot_id]);
+      }
+    }
+    const busy = new Map<number, number>(); // analytics -> streams made from these cards
+    for (const [aid, ids] of cards) {
+      const set = new Set(ids);
+      const n = streams.filter((x) => x.slot_id != null && set.has(x.slot_id)).length;
+      if (n) busy.set(aid, n);
+    }
     return {
-      all: new Set([...counts].filter(([, n]) => n === videos.length).map(([id]) => id)),
-      some: new Set([...counts].filter(([, n]) => n < videos.length).map(([id]) => id)),
+      all: new Set([...own].filter(([, n]) => n === videos.length).map(([id]) => id)),
+      some: new Set([...own].filter(([, n]) => n < videos.length).map(([id]) => id)),
+      via, cards, busy,
     };
-  }, [videos]);
+  }, [videos, streams]);
   const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [dropped, setDropped] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const toggle = (id: number) => setPicked((p) => {
-    const n = new Set(p);
-    if (n.has(id)) n.delete(id); else n.add(id);
-    return n;
-  });
+  const flip = (set: Set<number>, id: number) => { const n = new Set(set); if (n.has(id)) n.delete(id); else n.add(id); return n; };
+  const names = useMemo(() => new Map(tree.flatMap((c) => c.analytics.map((a) => [a.id, a.name] as const))), [tree]);
   const save = async () => {
     setBusy(true);
     setErr(null);
     try {
-      const r = await api.assignVideos(videos.map((v) => v.id), [...picked]);
-      onDone([...new Set(r.created.map((c) => c.analytics_name))], r.created.length);
+      const r = picked.size ? await api.assignVideos(videos.map((v) => v.id), [...picked]) : { created: [] };
+      for (const aid of dropped) for (const sid of info.cards.get(aid) ?? []) await api.deleteSlot(sid);
+      onDone([...new Set(r.created.map((c) => c.analytics_name))], r.created.length, [...dropped].map((id) => names.get(id) ?? `#${id}`));
     } catch (e) {
       setErr((e as ApiError).message);
       setBusy(false);
     }
   };
   const one = videos.length === 1;
+  const changes = picked.size + dropped.size;
+  const label = [picked.size ? `Add to ${picked.size}` : null, dropped.size ? `remove from ${dropped.size}` : null].filter(Boolean).join(", ");
   return (
     <Modal title={one ? `Add ${videos[0].filename} to analytics` : `Add ${videos.length} videos to analytics`} onClose={onClose}>
       <p className="mb-3 text-sm text-muted">
-        Each analytics gets a video placeholder per video, ready to run from its page.
-        {!one && " Videos already in an analytics are skipped."}
+        Tick to add: each analytics gets a video card per video, ready to run from its page. Untick to take
+        {one ? " it" : " them"} out of an analytics (the video stays in the library).
+        {!one && " A video already in an analytics is not added twice."}
       </p>
       <div className="max-h-[55vh] space-y-3 overflow-y-auto pr-1" data-testid="assign-list">
         {tree.map((c) => (
@@ -79,13 +102,23 @@ export function AssignDialog({ videos, tree, onClose, onDone }: {
             <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">{c.name}</legend>
             <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
               {c.analytics.map((a) => {
-                const all = have.all.has(a.id);
+                const all = info.all.has(a.id);
+                const via = !all && !info.some.has(a.id) ? info.via.get(a.id) : undefined;
+                const streamsHere = info.busy.get(a.id) ?? 0;
+                const locked = !!via || (all && streamsHere > 0);
+                const checked = all ? !dropped.has(a.id) : !!via || picked.has(a.id);
+                const why = via ? `Inherited from ${via} (this is a converted copy of it): change it there`
+                  : all && streamsHere ? `Its video card has ${streamsHere} stream(s): delete or move them first (Streams page)` : undefined;
                 return (
-                  <label key={a.id} className={`flex items-center gap-2 rounded px-1 py-1.5 text-sm ${all ? "text-muted" : "hover:bg-surface-2"}`}>
-                    <input type="checkbox" className="h-4 w-4" checked={all || picked.has(a.id)} disabled={all} onChange={() => toggle(a.id)} />
+                  <label key={a.id} title={why}
+                    className={`flex items-center gap-2 rounded px-1 py-1.5 text-sm ${locked ? "text-muted" : "hover:bg-surface-2"}`}>
+                    <input type="checkbox" className="h-4 w-4" checked={checked} disabled={locked}
+                      onChange={() => (all ? setDropped((d) => flip(d, a.id)) : setPicked((p) => flip(p, a.id)))} />
                     <span className="truncate">{a.name}</span>
-                    {all && <span className="text-xs">(already in)</span>}
-                    {have.some.has(a.id) && <span className="text-xs text-muted">(some already in)</span>}
+                    {all && !dropped.has(a.id) && <span className="text-xs">{streamsHere ? `(in, ${streamsHere} stream${streamsHere === 1 ? "" : "s"})` : "(in)"}</span>}
+                    {all && dropped.has(a.id) && <span className="text-xs font-medium text-red-600 dark:text-red-400">(will be removed)</span>}
+                    {via && <span className="truncate text-xs">(via original)</span>}
+                    {info.some.has(a.id) && <span className="text-xs text-muted">(some already in)</span>}
                   </label>
                 );
               })}
@@ -96,8 +129,8 @@ export function AssignDialog({ videos, tree, onClose, onDone }: {
       {err && <div className="mt-3"><ErrorBox>{err}</ErrorBox></div>}
       <div className="mt-4 flex justify-end gap-2">
         <button className="btn-secondary" onClick={onClose}>Cancel</button>
-        <button className="btn-primary" disabled={!picked.size || busy} onClick={save}>
-          {busy && <Spinner />} Add to {picked.size || ""} analytics
+        <button className={dropped.size && !picked.size ? "btn-danger" : "btn-primary"} disabled={!changes || busy} onClick={save}>
+          {busy && <Spinner />} {changes ? label.charAt(0).toUpperCase() + label.slice(1) + " analytics" : "Add to analytics"}
         </button>
       </div>
     </Modal>
@@ -189,9 +222,10 @@ export function TagButton({ videoIds, compact = false, className = "" }: {
       </button>
       {open && rig.analytics && (
         <AssignDialog videos={videos} tree={rig.analytics} onClose={() => setOpen(false)}
-          onDone={(added, n) => {
+          onDone={(added, n, removed = []) => {
             setOpen(false);
-            toast("ok", n ? `Linked to ${added.join(", ")}.` : "Already in those analytics.");
+            toast("ok", [n ? `Linked to ${added.join(", ")}.` : "", removed.length ? `Removed from ${removed.join(", ")}.` : ""].filter(Boolean).join(" ")
+              || "Already in those analytics.");
             rig.refreshVideos();
             rig.refreshAnalytics();
           }} />

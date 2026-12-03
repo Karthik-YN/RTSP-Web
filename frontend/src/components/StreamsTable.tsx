@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useLiveStream, useRig } from "../hooks/useRigData";
 import { api, ApiError } from "../services/api";
 import { formatBitrate, formatTime, since } from "../lib/format";
+import { copyLabel } from "../lib/copies";
 import type { BulkResult, Stream, StreamGroup, User, Video } from "../types/api";
 import { ConfirmDialog, CopyButton, copyText, MoreMenu, Pill, StatusBadge, useToast } from "./common";
 import { GoButton, leadText } from "./LeadIn";
@@ -288,7 +289,7 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
     put("q", query.trim() || null);
     put("filter", filter === "all" || filter === "mine" ? null : filter);
     put("analytics", analyticsFilter !== null ? String(analyticsFilter) : null);
-    put("sort", sort === "name" ? null : sort);
+    put("sort", sort === DEFAULT_SORT ? null : sort);
     put("mode", playback === "any" ? null : playback);
     put("output", output === "any" ? null : output);
     put("viewers", withViewers ? "1" : null);
@@ -323,7 +324,9 @@ export function StreamsTable({ streams, user, onSelect, onChanged, mediamtxDown,
     thumbOf: (s) => (s.video_id != null ? videoThumb.get(s.video_id) ?? null : null), now: Date.now(),
     fpsOf: (s) => (s.video_id != null ? videoFps.get(s.video_id) ?? null : null),
     videoOf: (s) => (s.video_id != null ? videoById.get(s.video_id) ?? null : null), onEdit, onAdd,
-    sorted: sort !== "name" };
+    sorted: sort !== "name",
+    rootOf: (s) => { const v = s.video_id != null ? videoById.get(s.video_id) ?? null : null;
+      return v?.copy_of != null ? videoById.get(v.copy_of) ?? v : v; } };
   const sectionKeys = sections.filter((x) => x.key !== "all").map((x) => x.key);
   const allFolded = sectionKeys.length > 0 && sectionKeys.every((k) => folded.includes(k));
   const foldAll = (fold: boolean) => {
@@ -570,7 +573,13 @@ const byName = (x: Stream, y: Stream) => x.name.localeCompare(y.name, undefined,
 const statusRank = (s: Stream) => (isProblem(s) ? 0 : isLive(s) ? 1 : ON_TRACK.has(s.status) ? 2 : 3);
 const ms = (t: string | null) => (t ? Date.parse(t) || 0 : 0);
 /** Sort orders for the streams list (natural name order first: cam-2 before cam-10). */
+/** When a stream was last used: stopped, started or created (whichever is latest). */
+export const lastUsed = (s: Stream) => Math.max(ms(s.last_stop_at), ms(s.last_start_at), ms(s.running_since), ms(s.created_at));
 const SORTS = {
+  // live ones first (the most recently started first), then the most recently stopped, started or created
+  recent: { label: "Recently used", cmp: (x: Stream, y: Stream) => Number(isLive(y)) - Number(isLive(x))
+    || (isLive(x) && isLive(y) ? ms(y.running_since ?? y.last_start_at) - ms(x.running_since ?? x.last_start_at) : 0)
+    || lastUsed(y) - lastUsed(x) || byName(x, y) },
   name: { label: "Name", cmp: byName },
   status: { label: "Status", cmp: (x: Stream, y: Stream) => statusRank(x) - statusRank(y) || byName(x, y) },
   newest: { label: "Newest", cmp: (x: Stream, y: Stream) => ms(y.created_at) - ms(x.created_at) || byName(x, y) },
@@ -579,7 +588,8 @@ const SORTS = {
     (x.status === "RUNNING" ? ms(x.running_since) || Infinity : Infinity) - (y.status === "RUNNING" ? ms(y.running_since) || Infinity : Infinity) || byName(x, y) },
 } as const;
 type SortKey = keyof typeof SORTS;
-const asSort = (v: string | null): SortKey => (v && v in SORTS ? v as SortKey : "name");
+const DEFAULT_SORT: SortKey = "recent";
+const asSort = (v: string | null): SortKey => (v && v in SORTS ? v as SortKey : DEFAULT_SORT);
 function readPref(k: string): string | null {
   try { return localStorage.getItem(k); } catch { return null; }
 }
@@ -610,16 +620,29 @@ interface CardCtx {
   onAdd?: (videoId: number) => void;
   /** a sort other than by name is chosen: tiles and their streams keep that order */
   sorted?: boolean;
+  /** the video a stream's tile is for: its video, or the original when it plays a converted copy */
+  rootOf: (s: Stream) => Video | null;
 }
 
 /** "Up 3m 34s" for a running stream, "last ran 7h ago" for a stopped one. */
 /** "20m 15s" -> "20m": cards show minutes, so they don't change every time the list redraws. */
 const coarse = (t: string) => (/\d+m \d+s$/.test(t) ? t.replace(/ \d+s$/, "") : t);
 
-function upText(s: Stream, now: number): string | null {
-  if (s.status === "RUNNING") return `up ${coarse(since(s.running_since, now))}`;
-  if (!isLive(s) && (s.last_stop_at || s.last_start_at)) return `last ran ${since(s.last_stop_at ?? s.last_start_at, now)} ago`;
-  return null;
+export function upText(s: Stream, now: number): string | null {
+  if (s.status === "RUNNING") return `live since ${clockTime(s.running_since, now)} (${coarse(since(s.running_since, now))})`;
+  if (isLive(s)) return s.last_start_at ? `started ${clockTime(s.last_start_at, now)}` : null;
+  const end = s.last_stop_at ?? s.last_start_at;
+  if (end) return `${s.status === "COMPLETED" ? "finished" : "stopped"} ${clockTime(end, now)} (${since(end, now)} ago)`;
+  return `created ${clockTime(s.created_at, now)}, never started`;
+}
+
+/** "14:05" today, "2 Dec 14:05" on another day (local time). */
+export function clockTime(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return "?";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "?";
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return new Date(now).toDateString() === d.toDateString() ? t : `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${t}`;
 }
 
 /** Everything the compact views leave out, for the hover title. */
@@ -695,12 +718,14 @@ const TILE_LIMIT = 8;
 /** One tile per video: the video, and every stream that plays it. */
 function VideoTiles({ streams, c }: { streams: Stream[]; c: CardCtx }) {
   const by = new Map<string, Stream[]>();
+  // one tile per video: streams of its converted copies (720p, H.264, 16:9) are listed in the original's tile
   for (const s of streams) {
-    const k = s.video_id != null ? `v${s.video_id}` : `p${s.source_rel_path}`;
+    const root = c.rootOf(s);
+    const k = root ? `v${root.id}` : s.video_id != null ? `v${s.video_id}` : `p${s.source_rel_path}`;
     by.set(k, [...(by.get(k) ?? []), s]);
   }
   const tiles = [...by.entries()].map(([k, items]) => {
-    const v = c.videoOf(items[0]);
+    const v = c.rootOf(items[0]) ?? c.videoOf(items[0]);
     // by name: live streams first, then stopped / finished ones (each in name order); another sort keeps its order
     const ordered = c.sorted ? items : [...items.filter(isLive), ...items.filter((s) => !isLive(s))];
     return { key: k, video: v, title: v?.filename ?? items[0].source_rel_path.split("/").pop() ?? items[0].source_rel_path, items: ordered };
@@ -720,7 +745,7 @@ function VideoTile({ video, title, streams, c }: { video: Video | null; title: s
   const problems = streams.filter(isProblem).length;
   const mine = streams.filter((s) => canControl(s, c.user));
   const shown = showAll ? streams : streams.slice(0, TILE_LIMIT);
-  const thumb = c.thumbOf(streams[0]);
+  const thumb = video?.thumbnail_url ?? c.thumbOf(streams[0]);
   const meta = video ? [
     video.width && video.height ? `${video.display_width ?? video.width}×${video.display_height ?? video.height}` : null,
     video.fps ? `${Math.round(video.fps * 100) / 100} fps` : null,
@@ -761,7 +786,7 @@ function VideoTile({ video, title, streams, c }: { video: Video | null; title: s
         </div>
       )}
       <ul className="divide-y divide-line" aria-label={`Streams of ${title}`}>
-        {shown.map((s) => <li key={s.id}><StreamLine s={s} c={c} /></li>)}
+        {shown.map((s) => <li key={s.id}><StreamLine s={s} c={c} tileVideo={video} /></li>)}
       </ul>
       {streams.length > TILE_LIMIT && (
         <button className="w-full border-t border-line py-1.5 text-xs font-medium text-brand hover:bg-surface-2" onClick={() => setShowAll(!showAll)}>
@@ -778,10 +803,12 @@ function playText(s: Stream): string {
 }
 
 /** One stream inside its video's tile: status, what it plays, its URL, and its own Start / Stop / Restart. */
-function StreamLine({ s, c }: { s: Stream; c: CardCtx }) {
+function StreamLine({ s, c, tileVideo }: { s: Stream; c: CardCtx; tileVideo?: Video | null }) {
   const can = canControl(s, c.user);
   const a = c.analyticsOf(s);
   const up = upText(s, c.now);
+  const sv = c.videoOf(s);
+  const copy = tileVideo && sv && sv.id !== tileVideo.id ? copyLabel(sv) ?? "other file" : null;
   return (
     <article onClick={() => c.onSelect(s)} tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) c.onSelect(s); }}
       className={`relative cursor-pointer px-3 py-2 pl-4 transition hover:bg-surface-2 before:absolute before:inset-y-0 before:left-0 before:w-1 ${ACCENT[s.status]} ${c.selected.has(s.id) ? "bg-brand-soft" : ""}`}
@@ -796,6 +823,7 @@ function StreamLine({ s, c }: { s: Stream; c: CardCtx }) {
             <h4 className="truncate font-mono text-sm font-semibold">{s.name}</h4>
             <StatusBadge status={s.status} title={s.status_detail} />
             <LiveFrameChip s={s} expected={c.fpsOf(s)} />
+            {copy && <Pill tone="muted" title={`Plays ${sv!.filename}, a converted copy of ${tileVideo!.filename}`}>{copy}</Pill>}
             {s.clock ? <Pill tone="info" title={`The rig's clock (${s.clock_tz}) is drawn on every frame (re-encoded live)`}>clock {s.clock_tz}</Pill>
               : s.output_mode === "transcode" && <Pill tone="warn" title="Re-encoded live: costs CPU">transcode</Pill>}
             {a && (

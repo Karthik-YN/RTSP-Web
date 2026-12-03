@@ -258,9 +258,11 @@ export function VideoLibrary({ videos, loading, user, onChanged }: {
       )}
 
       {assigning && rig.analytics && <AssignDialog videos={assigning} tree={rig.analytics} onClose={() => setAssigning(null)}
-        onDone={(added, n) => {
+        onDone={(added, n, removed = []) => {
           setAssigning(null);
-          toast("ok", n ? `${n} link${n === 1 ? "" : "s"} added: ${added.join(", ")}.` : "Already in those analytics.");
+          toast("ok", [n ? `${n} link${n === 1 ? "" : "s"} added: ${added.join(", ")}.` : "", removed.length ? `Removed from ${removed.join(", ")}.` : ""]
+            .filter(Boolean).join(" ") || "Already in those analytics.");
+          rig.refreshVideos();
           if (selecting) stopSelecting();
           onChanged();
           rig.refreshAnalytics();
@@ -858,8 +860,8 @@ export function AnalyticsChips({ v, all = false }: { v: Video; all?: boolean }) 
   return (
     <div className="flex flex-wrap gap-1" data-testid="analytics-chips">
       {shown.map((a) => (
-        <Link key={a.id} to={`/analytics/${a.id}`} title={`Open ${a.name}`}
-          className="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand hover:underline">{a.name}</Link>
+        <Link key={a.id} to={`/analytics/${a.id}`} title={a.via ? `Open ${a.name} (inherited from ${a.via_name}: this is a converted copy of it)` : `Open ${a.name}`}
+          className={`rounded-full px-2 py-0.5 text-[11px] font-medium text-brand hover:underline ${a.via ? "border border-dashed border-brand/50" : "bg-brand-soft"}`}>{a.name}</Link>
       ))}
       {list.length > shown.length && (
         <button type="button" className="rounded-full bg-surface-2 px-2 py-0.5 text-[11px] text-muted hover:text-fg"

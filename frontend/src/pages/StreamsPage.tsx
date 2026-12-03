@@ -5,9 +5,11 @@ import { api } from "../services/api";
 import { formatTime } from "../lib/format";
 import { useRig } from "../hooks/useRigData";
 import { useCreateStream, useEditStream } from "../components/AppShell";
-import { Skeleton } from "../components/common";
+import { Skeleton, StatusBadge } from "../components/common";
 import { CameraIcon, EyeIcon, AlertIcon, ServerIcon, PlusIcon, FilmIcon } from "../components/icons";
-import { isProblem, StreamsTable } from "../components/StreamsTable";
+import { isProblem, lastUsed, StreamsTable, upText } from "../components/StreamsTable";
+import { isStreamLive } from "../components/BulkControls";
+import type { Stream } from "../types/api";
 
 /**
  * Streams: every stream ever created, live or stopped. The only page that creates, starts, stops,
@@ -65,6 +67,7 @@ export function StreamsPage() {
       </div>
 
       <StreamsSummary />
+      {list.length > 0 && <RecentStreams streams={list} onOpen={(s) => navigate(`/streams/${s.id}`)} />}
 
       {rig.streamsLoading && !rig.streams ? (
         <div className="grid gap-3 xl:grid-cols-2">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-36" />)}</div>
@@ -111,6 +114,50 @@ function StreamsSummary() {
         capacity <b className={`tabular-nums ${full ? "text-red-600" : "text-fg"}`}>{cap ? `${cap.desired_running}/${cap.max_active}` : "–"}</b>
         {cap && <span className="text-subtle">· {cap.transcoding}/{cap.max_transcode} transcoding</span>}</span>
     </div>
+  );
+}
+
+const RECENT_MS = 24 * 3600 * 1000;
+const RECENT_MAX = 8;
+
+/**
+ * The streams used in the last 24 h (created, started or stopped; with login: the ones you made first), live
+ * ones first, each with when it started or stopped: coming back to the page, you see at once which of yours
+ * are running and since when, without looking through every analytics.
+ */
+function RecentStreams({ streams, onOpen }: { streams: Stream[]; onOpen: (s: Stream) => void }) {
+  const { user } = useRig();
+  const now = Date.now();
+  const me = user.auth_enabled ? user.username : null;
+  const recent = streams.filter((s) => lastUsed(s) >= now - RECENT_MS);
+  const mine = me ? recent.filter((s) => s.created_by === me || s.owner === me) : [];
+  const pick = (mine.length ? mine : recent).sort((x, y) => Number(isStreamLive(y)) - Number(isStreamLive(x)) || lastUsed(y) - lastUsed(x))
+    .slice(0, RECENT_MAX);
+  if (!pick.length) return null;
+  const live = pick.filter(isStreamLive).length;
+  return (
+    <section aria-label="Recently used streams" className="card min-w-0 p-3">
+      <h2 className="mb-2 flex flex-wrap items-baseline gap-x-2 text-sm font-semibold">
+        {mine.length ? "Your recent streams" : "Recently used streams"}
+        <span className="text-xs font-normal text-muted">last 24 h · {live} of {pick.length} live</span>
+      </h2>
+      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        {pick.map((s) => (
+          <li key={s.id} className="min-w-0">
+            <button type="button" onClick={() => onOpen(s)} title={`${s.name}: open its page`}
+              className="flex w-full min-w-0 flex-col items-start gap-0.5 rounded-lg border border-line px-2.5 py-1.5 text-left hover:bg-surface-2">
+              <span className="flex w-full min-w-0 items-center gap-1.5">
+                <span className="truncate font-mono text-sm font-semibold">{s.name}</span>
+                <StatusBadge status={s.status} title={s.status_detail} />
+              </span>
+              <span className="w-full truncate text-xs text-muted">
+                {upText(s, now)}{s.playback_mode === "once" ? " · plays once" : " · loop"}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

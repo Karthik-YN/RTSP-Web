@@ -14,7 +14,7 @@ function stream(id: number, name: string, status: "RUNNING" | "STOPPED", slot: n
     video_id: video, source_rel_path: video === 1 ? "ALPR_gate_01.mp4" : "old.mp4", note: null, owner: null, protected: false,
     playback_mode: "loop", start_offset_s: 0, effective_start_s: 0, end_offset_s: null, effective_end_s: null,
     output_mode: "copy", output_resolution: "1280x720", version: 1, group_id: null, clock: false, clock_tz: "IST",
-    last_stop_at: null, last_start_at: null, running_since: status === "RUNNING" ? ago(60_000) : null, last_error: null,
+    last_stop_at: null as string | null, last_start_at: null as string | null, running_since: status === "RUNNING" ? ago(60_000) : null, last_error: null,
     runtime: { viewer_count: 0, viewer_peak_today: 0, preview_watchers: 0, loop_count: 0, readers: [] },
   };
 }
@@ -26,7 +26,7 @@ function video(id: number, filename: string, extra: Record<string, unknown> = {}
     is_vfr: false, video_codec: "h264", video_profile: "High", pix_fmt: "yuv420p", bit_depth: 8, audio_codec: null,
     bitrate_bps: 2e6, keyframe_interval_s: 2, compat_mode: "copy", compat_reasons: [], compat_warnings: [],
     thumbnail_url: `/api/videos/${id}/thumbnail?h=abcd${id}`, streams_using: 0, updated_at: ago(0), last_seen_at: ago(0),
-    created_at: ago(30 * 24 * HOUR), uploaded_by: null, uploaded_at: null, analytics: [], name_parts: null, ...extra,
+    created_at: ago(30 * 24 * HOUR), uploaded_by: null, uploaded_at: null, analytics: [], name_parts: null as unknown, ...extra,
   };
 }
 
@@ -634,6 +634,53 @@ describe("Streams", () => {
 });
 
 // ------------------------------------------------------------------ streams: grouping, sort, filters
+describe("Streams page: one tile per video, recently used first, Play once for all", () => {
+  it("a converted copy's streams are in the original's tile, under the original's analytics", async () => {
+    videos[0] = { ...videos[0], name_parts: { what: "ALPR", where: "gate", nn: 1, tags: [] } };
+    videos.push(video(4, "ALPR_gate_01_720p.mp4", { name_parts: { what: "ALPR", where: "gate", nn: 1, tags: ["720p"] } }));
+    streams.push({ ...stream(4, "gate_720", "RUNNING", null, 4), source_rel_path: "ALPR_gate_01_720p.mp4" });
+    await open("/streams");
+    const section = await screen.findByRole("region", { name: "Streams of VehicleALPR" });
+    const tile = await within(section).findByRole("group", { name: /^Video ALPR_gate_01\.mp4, 2 of 3 streams live/ });
+    expect(within(tile).getByRole("article", { name: "Stream gate_720, RUNNING" })).toHaveTextContent("720p copy");
+    expect(screen.queryByRole("group", { name: /^Video ALPR_gate_01_720p\.mp4/ })).toBeNull();
+  });
+
+  it("sorts by recently used by default: live first, then the most recently stopped; each says when", async () => {
+    streams[1] = { ...streams[1], last_start_at: ago(3 * HOUR), last_stop_at: ago(2 * HOUR) };
+    streams[2] = { ...streams[2], last_start_at: ago(30 * 60_000), last_stop_at: ago(10 * 60_000), status: "COMPLETED" as never, playback_mode: "once" };
+    await open("/streams");
+    expect(await screen.findByRole("combobox", { name: "Sort streams" })).toHaveValue("recent");
+    const tile = await screen.findByRole("group", { name: /^Video ALPR_gate_01\.mp4/ });
+    expect(within(tile).getAllByRole("article").map((a) => a.getAttribute("aria-label")))
+      .toEqual(["Stream ALPR_1, RUNNING", "Stream ALPR_2, STOPPED"]);
+    expect(within(tile).getByRole("article", { name: "Stream ALPR_1, RUNNING" })).toHaveTextContent(/live since \d/);
+    expect(within(tile).getByRole("article", { name: "Stream ALPR_2, STOPPED" })).toHaveTextContent(/stopped \d.* \(2h/);
+    // the strip at the top: the streams used in the last 24 h, live first, with when and loop / once
+    const recent = screen.getByRole("region", { name: "Recently used streams" });
+    expect(within(recent).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      expect.stringMatching(/^ALPR_1.*live since .* · loop$/),
+      expect.stringMatching(/^old_cam.*finished .* · plays once$/),
+      expect.stringMatching(/^ALPR_2.*stopped .* · loop$/),
+    ]);
+  });
+
+  it("Start all on streams that differ (loop / play once) sets all of them to the choice shown", async () => {
+    streams[0] = { ...streams[0], status: "STOPPED", desired_state: "STOPPED", running_since: null, playback_mode: "once" };
+    const u = userEvent.setup();
+    await open("/streams");
+    const tile = await screen.findByRole("group", { name: /^Video ALPR_gate_01\.mp4, 0 of 2/ });
+    await u.click(within(tile).getByRole("button", { name: "Start all streams of ALPR_gate_01.mp4" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("mixed-modes")).toHaveTextContent("1 loop, 1 play once): all 2 will be set to Play once");
+    const go = screen.getByRole("button", { name: "Save & start 2" });
+    await waitFor(() => expect(go).toBeEnabled());
+    await u.click(go);
+    await waitFor(() => expect(writes.filter((w) => w.method === "PATCH").map((w) => [w.path, w.body]))
+      .toEqual([["/api/streams/1", { mode: "once" }], ["/api/streams/2", { mode: "once" }]]));
+  });
+});
+
 describe("Streams page: which analytics, sort and filters", () => {
   /** a stream made with New stream (no card) from the ALPR-tagged video, playing once, with 2 viewers */
   const addLoose = () => {

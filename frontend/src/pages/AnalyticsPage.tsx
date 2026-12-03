@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { usePolling } from "../hooks/usePolling";
 import { useRig } from "../hooks/useRigData";
@@ -7,7 +7,7 @@ import { formatBytes, formatDuration } from "../lib/format";
 import { api, ApiError } from "../services/api";
 import type { AnalyticsDetail, AnalyticsSlot, Stream, Video } from "../types/api";
 import {
-  ConfirmDialog, ErrorBox, Modal, MoreMenu, Pill, Skeleton, Spinner, StatusBadge, copyText, useToast,
+  ConfirmDialog, ErrorBox, Modal, MoreMenu, Pill, Skeleton, Spinner, StatusBadge, WarnBox, copyText, useToast,
 } from "../components/common";
 import { isVideoFile, useUploads } from "../components/UploadQueue";
 import { codeTone } from "../components/Naming";
@@ -16,6 +16,14 @@ import { StreamSetControls } from "../components/BulkControls";
 import { useCreateStream, useEditStream } from "../components/AppShell";
 import { GoButton, leadText } from "../components/LeadIn";
 import { videoProblems } from "../lib/libraryFilters";
+import { copyLabel } from "../lib/copies";
+
+/** The given videos and their converted copies (a copy plays the same video). */
+function withCopiesOf(ids: Set<number>, videos: Video[] | null | undefined): Set<number> {
+  const out = new Set(ids);
+  for (const x of videos ?? []) if (x.copy_of != null && ids.has(x.copy_of)) out.add(x.id);
+  return out;
+}
 import { blockedShape, SHAPE_TEXT } from "../components/CreateStreamDialog";
 import {
   CameraIcon, CopyIcon, DownloadIcon, EditIcon, EyeIcon, FilmIcon, MonitorIcon, SearchIcon, TrashIcon, UploadIcon,
@@ -28,7 +36,7 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").repla
 export function AnalyticsPage() {
   const addr = useRtspAddress();
   const id = Number(useParams().id);
-  const { user, refreshAnalytics, refreshStreams, refreshVideos, streams: rigStreams } = useRig();
+  const { user, refreshAnalytics, refreshStreams, refreshVideos, streams: rigStreams, videos: rigVideos } = useRig();
   const toast = useToast();
   const { enqueue } = useUploads();
   const { data, error, loading, refresh } = usePolling(() => api.analytics(id), 2000, [id]);
@@ -41,9 +49,9 @@ export function AnalyticsPage() {
   const viaVideo = useMemo(() => {
     if (!data || !rigStreams) return [];
     const ids = new Set(data.slots.flatMap((sl) => sl.streams.map((x) => x.id)));
-    const vids = new Set(data.slots.map((sl) => sl.video?.id).filter((x): x is number => x != null));
+    const vids = withCopiesOf(new Set(data.slots.map((sl) => sl.video?.id).filter((x): x is number => x != null)), rigVideos);
     return rigStreams.filter((x) => x.slot_id == null && x.video_id != null && vids.has(x.video_id) && !ids.has(x.id));
-  }, [data, rigStreams]);
+  }, [data, rigStreams, rigVideos]);
   const totals = data ? {
     streams: data.streams + viaVideo.length,
     running: data.running + viaVideo.filter((x) => x.status === "RUNNING").length,
@@ -166,7 +174,8 @@ export function AnalyticsPage() {
         <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           <h2 className="sr-only">Videos of {data.name}</h2>
           {data.slots.map((sl) => (
-            <SlotCard key={sl.id} slot={sl} analyticsName={data.name} code={data.code ?? undefined} canWrite={user.can_write} onChanged={changed} />
+            <SlotCard key={sl.id} slot={sl} analyticsName={data.name} code={data.code ?? undefined} canWrite={user.can_write} onChanged={changed}
+              taken={new Set(data.slots.filter((o) => o.id !== sl.id).map((o) => o.video?.id).filter((x): x is number => x != null))} />
           ))}
           {uploading.map((name, i) => (
             <div key={`${name}-${i}`} className="card relative min-h-[12rem] overflow-hidden" data-testid="analytics-uploading">
@@ -254,12 +263,14 @@ function Header({ data, canWrite, onSaved }: { data: AnalyticsDetail; canWrite: 
 }
 
 // ------------------------------------------------------------------ video card
-function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
+function SlotCard({ slot, analyticsName, code, canWrite, onChanged, taken }: {
   slot: AnalyticsSlot; analyticsName: string; code?: string; canWrite: boolean; onChanged: () => void;
+  /** videos on this analytics' other cards: Replace video does not offer them (one card per video) */
+  taken?: Set<number>;
 }) {
   const toast = useToast();
   const { enqueue } = useUploads();
-  const { config, streams: allStreams, user } = useRig();
+  const { config, streams: allStreams, user, videos: allVideos } = useRig();
   const editStreams = useEditStream();
   // the same streams from the app-wide list (fresher, and what Start all / Stop all act on)
   // also the streams of this card's video made elsewhere (New stream, Add streams, the Library): they have no card,
@@ -269,9 +280,12 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
     const vid = slot.video?.id;
     const fresh = (allStreams ?? []).filter((s) => ids.has(s.id));
     const linked = fresh.length === ids.size ? fresh : slot.streams;
-    const viaVideo = vid == null ? [] : (allStreams ?? []).filter((s) => s.slot_id == null && s.video_id === vid && !ids.has(s.id));
+    // its converted copies (720p, H.264, 16:9) are the same video
+    const vids = vid == null ? new Set<number>() : withCopiesOf(new Set([vid]), allVideos);
+    const viaVideo = (allStreams ?? []).filter((s) => s.slot_id == null && s.video_id != null && vids.has(s.video_id) && !ids.has(s.id));
     return [...linked, ...viaVideo];
-  }, [slot.streams, slot.video, allStreams]);
+  }, [slot.streams, slot.video, allStreams, allVideos]);
+  const viaCount = slotStreams.length - slot.streams.length;
   const controllable = slotStreams.filter((s) => canControl(s, user));
   const fileInput = useRef<HTMLInputElement>(null);
   const [dialog, setDialog] = useState<null | "edit" | "pick" | "remove">(null);
@@ -389,7 +403,7 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
               </div>
             )}
             <ul className="divide-y divide-line rounded-lg border border-line">
-              {slotStreams.map((s) => <StreamRow key={s.id} s={s} canWrite={canWrite} onChanged={onChanged} />)}
+              {slotStreams.map((s) => <StreamRow key={s.id} s={s} canWrite={canWrite} onChanged={onChanged} cardVideo={v} />)}
             </ul>
           </>
         )}
@@ -431,7 +445,9 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
           }} />
       )}
       {dialog === "pick" && (
-        <PickVideoDialog current={v?.id ?? null} onClose={() => setDialog(null)}
+        <PickVideoDialog current={v?.id ?? null} exclude={taken} onClose={() => setDialog(null)}
+          note={slot.streams.length > 0 ? <>This card has {slot.streams.length} stream{slot.streams.length === 1 ? "" : "s"}. They keep playing
+            {" "}<b>{v?.filename ?? "their video"}</b>: to change what they play, use each stream's Settings on the Streams page.</> : undefined}
           onUpload={() => { setDialog(null); fileInput.current?.click(); }}
           onPick={async (video) => {
             try {
@@ -450,7 +466,9 @@ function SlotCard({ slot, analyticsName, code, canWrite, onChanged }: {
               camera by accident. The video itself stays in the library either way.</>} />
         ) : (
           <ConfirmDialog title={`Remove '${slot.title}' from ${analyticsName}?`} confirmLabel="Remove" danger onCancel={() => setDialog(null)}
-            message="It is no longer listed under this analytics (its notes are removed). The video stays in the shared library and in any other analytics."
+            message={<>It is no longer listed under this analytics (its notes are removed). The video stays in the shared library and in any other analytics.
+              {viaCount > 0 && <p className="mt-2 font-medium text-amber-700 dark:text-amber-300">{viaCount} stream{viaCount === 1 ? "" : "s"} of this
+                video made elsewhere (New stream, Add streams, the Library) will no longer be listed under {analyticsName}.</p>}</>}
             onConfirm={async () => {
               setDialog(null);
               try { await api.deleteSlot(slot.id); onChanged(); } catch (e) { toast("bad", (e as ApiError).message); }
@@ -472,10 +490,13 @@ function UploadingOverlay({ name }: { name: string }) {
 }
 
 /** One stream of a video: status, viewers, URL. Starting, stopping and deleting happen on the Streams page. */
-function StreamRow({ s, canWrite, onChanged }: { s: Stream; canWrite: boolean; onChanged: () => void }) {
+function StreamRow({ s, canWrite, onChanged, cardVideo }: { s: Stream; canWrite: boolean; onChanged: () => void; cardVideo?: Video | null }) {
   const addr = useRtspAddress();
   const toast = useToast();
+  const { videos } = useRig();
   const rt = s.runtime;
+  // the card shows one video; a stream may play its converted copy (or, after Replace video, the old one)
+  const plays = cardVideo && s.video_id != null && s.video_id !== cardVideo.id ? (videos ?? []).find((x) => x.id === s.video_id) ?? null : null;
   return (
     <li className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 text-sm">
       <StatusBadge status={s.status} title={s.status_detail ?? s.last_error} />
@@ -486,6 +507,11 @@ function StreamRow({ s, canWrite, onChanged }: { s: Stream; canWrite: boolean; o
       {rt.preview_watchers > 0 && (
         <span className="flex items-center gap-1 text-xs text-subtle" title="Watching the preview in the dashboard (not counted as viewers)">
           <MonitorIcon className="h-3.5 w-3.5" />{rt.preview_watchers}
+        </span>
+      )}
+      {plays && (
+        <span className="text-xs text-subtle" title={`Plays ${plays.filename}`} data-testid="plays-other">
+          {plays.copy_of === cardVideo!.id ? copyLabel(plays) : <>plays <span className="font-mono">{plays.filename}</span></>}
         </span>
       )}
       {s.status === "STOPPED" && s.last_stop_at && <span className="text-xs text-subtle">stopped {formatSince(s.last_stop_at)}</span>}
@@ -547,8 +573,9 @@ function SlotDialog({ title, initialTitle = "", initialDescription = "", onClose
   );
 }
 
-function PickVideoDialog({ current, exclude, onClose, onPick, onUpload }: {
+function PickVideoDialog({ current, exclude, onClose, onPick, onUpload, note }: {
   current: number | null; exclude?: Set<number>; onClose: () => void; onPick: (v: Video) => void; onUpload: () => void;
+  note?: ReactNode;
 }) {
   const { videos, system } = useRig();
   const [q, setQ] = useState("");
@@ -563,6 +590,7 @@ function PickVideoDialog({ current, exclude, onClose, onPick, onUpload }: {
         </div>
         <button className="btn-secondary" onClick={onUpload}><UploadIcon /> Upload from this device</button>
       </div>
+      {note && <div className="mt-2"><WarnBox>{note}</WarnBox></div>}
       {free !== undefined && <p className="mt-2 text-xs text-muted">Free space on the server: {formatBytes(free)}</p>}
       <ul className="mt-3 max-h-[60vh] divide-y divide-line overflow-y-auto rounded-lg border border-line">
         {list.length === 0 && <li className="p-4 text-sm text-muted">No videos match.</li>}

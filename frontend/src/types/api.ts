@@ -174,6 +174,8 @@ export interface Video {
   streams_using: number;
   /** naming convention parts of a conforming name (WHAT_WHERE_NN), else null */
   name_parts?: { what: string; where: string; nn: number; tags: string[] } | null;
+  /** a converted copy: the original's id (worked out on the page, lib/copies.ts) */
+  copy_of?: number;
   original_name?: string | null;
   previous_names?: string[];
   updated_at: string;
@@ -183,7 +185,11 @@ export interface Video {
 export interface VideoAnalyticsLink {
   id: number;
   name: string;
-  slot_id: number;
+  /** the analytics' video card for this video; null for a tag inherited from the original (`via`) */
+  slot_id: number | null;
+  /** inherited: the original video this copy was made from (lib/copies.ts) */
+  via?: number;
+  via_name?: string;
 }
 
 /** "Fire.mp4 looks like FireSmoke": suggested from words in the file name, linked only when confirmed. */

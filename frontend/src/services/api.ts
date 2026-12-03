@@ -1,3 +1,4 @@
+import { withCopies } from "../lib/copies";
 import type {
   ClockTz,
   Conversion,
@@ -177,8 +178,10 @@ export const api = {
   mediamtxRestart: () => request<{ message: string }>("POST", "/api/mediamtx/restart"),
   events: (limit = 100) => request<AppEvent[]>("GET", `/api/events?limit=${limit}`),
 
-  videos: (search?: string) =>
-    request<Video[]>("GET", `/api/videos${search ? `?search=${encodeURIComponent(search)}` : ""}`),
+  /** the whole library comes with copies linked to their original (withCopies); a search returns the matches as they are */
+  videos: (search?: string) => search
+    ? request<Video[]>("GET", `/api/videos?search=${encodeURIComponent(search)}`)
+    : request<Video[]>("GET", "/api/videos").then(withCopies),
   refreshVideos: () => request<{ added: number; updated: number; missing: number; settling: string[] }>(
     "POST", "/api/videos/refresh"),
   uploadCheck: (filename: string, size: number, quick_hash?: string) =>
